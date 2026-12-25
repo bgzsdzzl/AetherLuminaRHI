@@ -34,6 +34,17 @@ const char* severityToString(Severity s) noexcept {
     return "unknown";
 }
 
+const char* shaderLanguageName(ShaderLanguage language) noexcept {
+    switch (language) {
+        case ShaderLanguage::GLSL: return "GLSL";
+        case ShaderLanguage::HLSL: return "HLSL";
+        case ShaderLanguage::ALS: return "ALSL";
+        case ShaderLanguage::SPIRV: return "SPIR-V";
+        case ShaderLanguage::DXIL: return "DXIL";
+    }
+    return "unknown";
+}
+
 const char* errorToString(Error e) noexcept {
     switch (e) {
         case Error::None: return "success";

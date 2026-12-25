@@ -75,8 +75,10 @@ struct SamplerDesc {
 
 // Unified shader language identifier. Each backend compiles/interprets
 // its own native language from this (D3D12: HLSL/DXIL, OpenGL: GLSL,
-// Vulkan: GLSL/SPIR-V).
-enum class ShaderLanguage : uint32_t { GLSL = 0, HLSL = 1, ALS = 2 };
+// Vulkan: GLSL/SPIR-V). SPIRV/DXIL are precompiled bytecode stages.
+enum class ShaderLanguage : uint32_t { GLSL = 0, HLSL = 1, ALS = 2, SPIRV = 3, DXIL = 4 };
+
+RHI_API const char* shaderLanguageName(ShaderLanguage language) noexcept;
 
 struct ShaderDesc {
     const void* code = nullptr;

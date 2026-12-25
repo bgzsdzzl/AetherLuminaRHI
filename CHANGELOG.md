@@ -8,10 +8,10 @@
 - 无
 
 ### 变更
-- 补齐 Linux CMake Preset（configure/build/test），并保留 Windows 的 MinGW/MSVC preset。
-- 增加 install/export 与 Config package，支持消费者用 `find_package(AetherLuminaRHI)` 链接。
-- 添加 `.gitattributes` 统一文本换行，标记二进制着色器/缓存文件，减少 CRLF 警告。
-- 同步 README 当前测试数（`test_core` 10542 / `test_render` 570）。
+- 增加 C ABI（`capi.h` / `CApi.cpp`）与 C 冒烟示例 `c_api_smoke`，先覆盖实例/设备/缓冲区创建与销毁。
+- 增加 `ShaderLanguage::SPIRV` / `DXIL` 字节码标识与 `shaderLanguageName`，并让 `IShaderCompiler::create` 明确拒绝字节码输入。
+- 增加 `RenderPassScope` / `withRenderPass`，用作用域/lambda 简化渲染通道 begin/end。
+- 同步 README 当前测试数（`test_core` 10551 / `test_render` 570）。
 
 ### 修复
 - 无

@@ -10,7 +10,7 @@
 | **D3D12** | HLSL → DXIL | Windows | ✅ 完成 |
 | **OpenGL** | GLSL | Windows (WGL) / Linux (GLX) | ✅ 完成 |
 
-着色器源码在公共层不绑定单一语言：`ShaderDesc` 携带 `source` / `code` 与 `ShaderLanguage`（`GLSL` / `HLSL` / **ALS**），各后端自行编译其原生字节码。新增 **ALSL**（Aether Lumina Shading Language）作为统一源码抽象，通过 `ALSLTranslator` 转译为 HLSL 或 GLSL，再由后端编译为 DXIL / GLSL。
+着色器源码在公共层不绑定单一语言：`ShaderDesc` 携带 `source` / `code` 与 `ShaderLanguage`（`GLSL` / `HLSL` / **ALS**，以及 `SPIR-V` / `DXIL` 预编译字节码），各后端自行编译其原生字节码。新增 **ALSL**（Aether Lumina Shading Language）作为统一源码抽象，通过 `ALSLTranslator` 转译为 HLSL 或 GLSL，再由后端编译为 DXIL / GLSL。
 变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 能力概览
@@ -25,6 +25,7 @@
 | 光追 | BLAS/TLAS、Shader Binding Table、RayTracingPipeline、`buildAccelerationStructure` / `traceRays`；Vulkan KHR / D3D12 DXR；OpenGL 返回 `NotSupported` |
 | 诊断 | `IDevice::lastError()` / `lastErrorDetail()` 记录 `create*` 失败原因；资源按 `desc.name` 设置调试名称 |
 | 内存管理 | 子分配器（per memory type free-list、大资源独立块、on-demand placed allocator）、`MemoryStats` 统计 |
+| C ABI | 轻量 C 接口：实例/设备/缓冲区，`alr_error` 返回错误 |
 | 调度层 | `ResourceStateTracker`（子资源级精确屏障推导）、`FrameAllocator`（ring buffer + fence）、`RenderGraph`（依赖分析、拓扑排序、死 pass 剔除、多队列计算/拷贝执行、DOT 导出）、`Profiler` |
 | 着色器 | `ShaderDesc` 统一源码/字节码 + `ShaderLanguage`；D3D12 用 dxc 把 HLSL/ALS 编译为 DXIL；OpenGL 用驱动编译器把 GLSL/ALS 编译为 program；Vulkan 用 glslang/dxc 把 GLSL/HLSL 编译为 SPIR-V；Shader 反射；运行时编译 + HotShader 热重载 |
 | 平台 | Windows（Win32 + D3D12 12.1 + OpenGL WGL）、Linux 原生 + WSL（X11/Xlib + Vulkan + OpenGL GLX） |
@@ -42,7 +43,7 @@ source/opengl/               OpenGLBackend.cpp（WGL/GLX）
 source/ALSLTranslator.cpp    ALSL → HLSL / GLSL 转译器
 shaders/                     GLSL + HLSL 源码及已编译的 .spv / .dxil
 tests/                       核心单测 + 双后端 GPU 集成测试 + 嵌入着色器
-examples/                    triangle.cpp（Win32 / X11 窗口 + swapchain）
+examples/                    triangle.cpp（Win32 / X11 窗口 + swapchain）、c_api_smoke.c（C ABI）
 tools/                       PowerShell 构建/测试/诊断工具（非脚本运行时，仅辅助本地开发）
 .github/                     CI 工作流与 GitHub 模板
 ```
@@ -119,6 +120,37 @@ target_link_libraries(app PRIVATE AetherLuminaRHI::aether_lumina_rhi)
 `glslangValidator` / `dxc` 都是**可选**的：仓库已提交编译好的 `.spv` / `.dxil`，
 找不到编译器时 CMake 直接复制它们。
 
+### C ABI / 简化渲染通道
+
+`include/aether_lumina_rhi/capi.h` 提供第一批 C 接口（不透明句柄 + `alr_error` 返回错误）：创建/销毁实例与设备、创建/销毁/查询缓冲区。它是给 C 以及其他语言 FFI 做调用的基础示例；`examples/c_api_smoke.c` 构成 `c_api_smoke` 目标。
+
+```c
+alr_error err = {0};
+alr_instance* instance = NULL;
+alr_device* device = NULL;
+alr_buffer* buffer = NULL;
+
+alr_create_instance(ALR_BACKEND_VULKAN, &instance, &err);
+alr_device_create(instance, &device, &err);
+alr_buffer_create(device, 16,
+                 ALR_BUFFER_USAGE_TRANSFER_DST | ALR_BUFFER_USAGE_STORAGE,
+                 data, sizeof(data), &buffer, &err);
+```
+
+`HighLevel.h` 也提供了 `RenderPassScope` / `withRenderPass`，把
+`beginRenderPass` / `endRenderPass` 收进一个作用域/lambda：
+
+```cpp
+withRenderPass(cmd, pass.get(), framebuffer.get(), area, clearColors,
+               [&](ICommandBuffer* cmd) {
+                   cmd->bindPipeline(pipeline.get());
+                   // ... bind resources / draw ...
+               });
+```
+
+`IShaderCompiler::create` 现在明确拒绝 `SPIRV` / `DXIL`：那是字节码阶段，
+由 device/pipeline 消费，不是在运行时把它再编译一遍。
+
 ## CI（多平台）
 
 见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，矩阵覆盖：
@@ -176,7 +208,7 @@ device->waitIdle();
 
 | 测试 | 检查点 | 失败 |
 |---|---|---|
-| `test_core` | 10542 | 0 |
+| `test_core` | 10551 | 0 |
 | `test_render` (D3D12 + Vulkan) | 570 | 0 |
 | 构建 | 0 error（警告按编译器/平台不同） | — |
 

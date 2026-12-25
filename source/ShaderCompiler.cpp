@@ -329,6 +329,10 @@ private:
 
 Expected<std::unique_ptr<IShaderCompiler>> IShaderCompiler::create(ShaderLanguage language,
                                                                    ShaderTarget target) noexcept {
+    if (language == ShaderLanguage::SPIRV || language == ShaderLanguage::DXIL) {
+        // Bytecode stages are consumed by devices/pipelines, not compiled here.
+        return unexpected(Error::InvalidArgument);
+    }
     auto compiler = std::make_unique<ProcessShaderCompiler>(language, target);
     if (!compiler->available()) return unexpected(Error::NotSupported);
     return std::unique_ptr<IShaderCompiler>(std::move(compiler));

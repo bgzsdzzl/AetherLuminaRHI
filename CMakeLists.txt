@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(AetherLuminaRHI
     VERSION 0.3.0
     DESCRIPTION "Industrial-grade C++20 rendering hardware interface with Vulkan, D3D12 and OpenGL backends"
-    LANGUAGES CXX
+    LANGUAGES CXX C
 )
 
 set(CMAKE_CXX_STANDARD 20)
@@ -36,6 +36,7 @@ find_package(Vulkan REQUIRED)
 # ---------------------------------------------------------------------------
 set(RHI_PUBLIC_HEADERS
     include/aether_lumina_rhi/Core.h
+    include/aether_lumina_rhi/capi.h
     include/aether_lumina_rhi/Resources.h
     include/aether_lumina_rhi/Pipeline.h
     include/aether_lumina_rhi/RayTracingPipeline.h
@@ -52,6 +53,7 @@ set(RHI_PUBLIC_HEADERS
 
 set(RHI_SOURCES
     source/Core.cpp
+    source/CApi.cpp
     source/Factory.cpp
     source/HighLevel.cpp
     source/Reflection.cpp
@@ -75,7 +77,7 @@ endif()
 
 if(RHI_SHARED)
     add_library(aether_lumina_rhi SHARED ${RHI_SOURCES} ${RHI_PUBLIC_HEADERS})
-    target_compile_definitions(aether_lumina_rhi PRIVATE RHI_SHARED RHI_BUILD_DLL)
+    target_compile_definitions(aether_lumina_rhi PRIVATE RHI_SHARED RHI_BUILD_DLL ALR_BUILD_DLL)
     set_target_properties(aether_lumina_rhi PROPERTIES CXX_VISIBILITY_PRESET hidden)
 else()
     add_library(aether_lumina_rhi STATIC ${RHI_SOURCES} ${RHI_PUBLIC_HEADERS})
@@ -244,6 +246,10 @@ if(RHI_BUILD_EXAMPLES)
     add_executable(triangle_example examples/triangle.cpp)
     target_link_libraries(triangle_example PRIVATE aether_lumina_rhi)
     add_dependencies(triangle_example rhi_shaders)
+
+    add_executable(c_api_smoke examples/c_api_smoke.c)
+    target_link_libraries(c_api_smoke PRIVATE aether_lumina_rhi)
+    set_target_properties(c_api_smoke PROPERTIES LINKER_LANGUAGE CXX)
 endif()
 
 # ---------------------------------------------------------------------------

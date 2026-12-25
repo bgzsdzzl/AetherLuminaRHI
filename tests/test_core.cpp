@@ -466,6 +466,22 @@ static void testBudgetEnforcement() {
     CHECK(stats.heaps[0].allocatedBytes == 1u << 20);
 }
 
+static void testShaderLanguageNames() {
+    CHECK(std::strcmp(shaderLanguageName(ShaderLanguage::GLSL), "GLSL") == 0);
+    CHECK(std::strcmp(shaderLanguageName(ShaderLanguage::HLSL), "HLSL") == 0);
+    CHECK(std::strcmp(shaderLanguageName(ShaderLanguage::ALS), "ALSL") == 0);
+    CHECK(std::strcmp(shaderLanguageName(ShaderLanguage::SPIRV), "SPIR-V") == 0);
+    CHECK(std::strcmp(shaderLanguageName(ShaderLanguage::DXIL), "DXIL") == 0);
+
+    // Bytecode stages are consumed by devices, not passed through the compiler.
+    auto spirv = IShaderCompiler::create(ShaderLanguage::SPIRV, ShaderTarget::SPIRV);
+    CHECK(!spirv);
+    CHECK(spirv.error() == Error::InvalidArgument);
+    auto dxil = IShaderCompiler::create(ShaderLanguage::DXIL, ShaderTarget::DXIL);
+    CHECK(!dxil);
+    CHECK(dxil.error() == Error::InvalidArgument);
+}
+
 int main() {
     testFlags();
     testExpected();
@@ -476,6 +492,7 @@ int main() {
     testLinearAllocator();
     testBudgetEnforcement();
     testMemoryStress();
+    testShaderLanguageNames();
     return rhi_test::finish("core");
 }
 
