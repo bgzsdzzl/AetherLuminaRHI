@@ -2,20 +2,36 @@
 
 本项目采用基于 [Keep a Changelog](https://keepachangelog.com/) 的格式，并遵循 [语义化版本](https://semver.org/)。
 
+## [0.3.0] — 2026-12-25
+
+### 新增
+- `SimpleApi.h` 简单版 API（`SimpleRenderPass` / `withSimpleRenderPass` / `simpleDraw` / `simpleDrawIndexed`）：仅作附加，未改动/未替换 `beginRenderPass` / `endRenderPass` 及其他现有 API；`HighLevel.h` 恢复原状。
+- C ABI（`capi.h` / `CApi.cpp`）与 C 冒烟示例 `c_api_smoke`：实例/设备/缓冲区创建与销毁、`alr_error` 返回。
+- `ShaderLanguage::SPIRV` / `DXIL` 字节码标识与 `shaderLanguageName`，`IShaderCompiler::create` 明确拒绝字节码输入。
+- Linux/MinGW CMake Presets、install/export/Config package（消费者 `find_package(AetherLuminaRHI 0.3.0)`）、`.gitattributes` 与安装/消费者验证。
+
+### 优化
+- `FrameAllocator` 每个块只 `map` 一次并缓存映射基址，析构时 `unmap`；此前每次 `allocate` 都重复映射。
+- `OpenGLBuffer` 缓存 `glMapNamedBufferRange` 结果，`map`/`unmap` 可安全重复调用，析构时自动 `unmap`，避免重复 GL 映射和遗留映射。
+
+### 修复
+- 无
+
+### 验证
+- MinGW：构建 0 error（仅预存警告）；`ctest` 2/2 通过；`test_core` 10551 checks / `test_render` 570 checks / 0 failures；`c_api_smoke` 输出 Vulkan 实例与 16 字节缓冲区。
+- Linux/WSL：构建与 `ctest` 2/2 通过。
+- 消费者安装包：`find_package(AetherLuminaRHI 0.3.0)` 链接并打印版本 0.3.0。
+
 ## [Unreleased]
 
 ### 新增
 - 无
 
 ### 变更
-- 新增 `SimpleApi.h` 简单版 API（`SimpleRenderPass` / `withSimpleRenderPass` / `simpleDraw` / `simpleDrawIndexed`）：仅作附加，未改动/未替换 `beginRenderPass` / `endRenderPass` 及其他现有 API；`HighLevel.h` 恢复原状。
-- 增加 C ABI（`capi.h` / `CApi.cpp`）与 C 冒烟示例 `c_api_smoke`，先覆盖实例/设备/缓冲区创建与销毁。
-- 增加 `ShaderLanguage::SPIRV` / `DXIL` 字节码标识与 `shaderLanguageName`，并让 `IShaderCompiler::create` 明确拒绝字节码输入。
-- 同步 README 当前测试数（`test_core` 10551 / `test_render` 570）。
+- 无
 
 ### 优化
-- `FrameAllocator` 每个块只 `map` 一次并缓存映射基址，析构时 `unmap`；此前每次 `allocate` 都重复映射。
-- `OpenGLBuffer` 缓存 `glMapNamedBufferRange` 结果，`map`/`unmap` 可安全重复调用，析构时自动 `unmap`，避免重复 GL 映射和遗留映射。
+- 无
 
 ### 修复
 - 无
