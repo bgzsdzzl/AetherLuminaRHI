@@ -8,7 +8,10 @@
 - 无
 
 ### 变更
-- 无
+- 补齐 Linux CMake Preset（configure/build/test），并保留 Windows 的 MinGW/MSVC preset。
+- 增加 install/export 与 Config package，支持消费者用 `find_package(AetherLuminaRHI)` 链接。
+- 添加 `.gitattributes` 统一文本换行，标记二进制着色器/缓存文件，减少 CRLF 警告。
+- 同步 README 当前测试数（`test_core` 10542 / `test_render` 570）。
 
 ### 修复
 - 无

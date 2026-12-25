@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.spv binary
+*.dxil binary
+*.bin binary
+*.png binary
+*.jpg binary
+*.jpeg binary

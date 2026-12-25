@@ -26,16 +26,23 @@
       "name": "mingw",
       "inherits": "base",
       "displayName": "MinGW-w64",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/mingw",
+      "generator": "MinGW Makefiles",
+      "binaryDir": "${sourceDir}/build/mingw-makefiles",
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "C:/aether_lumina_rhi-tools/mingw64/bin/g++.exe"
+        "CMAKE_CXX_COMPILER": "C:/rhi-tools/mingw64/bin/g++.exe"
       }
+    },
+    {
+      "name": "linux",
+      "inherits": "base",
+      "displayName": "Linux x64",
+      "binaryDir": "${sourceDir}/build/linux"
     }
   ],
   "buildPresets": [
     { "name": "msvc", "configurePreset": "msvc" },
-    { "name": "mingw", "configurePreset": "mingw" }
+    { "name": "mingw", "configurePreset": "mingw" },
+    { "name": "linux", "configurePreset": "linux" }
   ],
   "testPresets": [
     {
@@ -46,6 +53,11 @@
     {
       "name": "mingw",
       "configurePreset": "mingw",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux",
+      "configurePreset": "linux",
       "output": { "outputOnFailure": true }
     }
   ]

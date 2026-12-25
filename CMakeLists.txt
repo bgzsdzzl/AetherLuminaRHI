@@ -250,8 +250,33 @@ endif()
 # Installation
 # ---------------------------------------------------------------------------
 include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
 install(TARGETS aether_lumina_rhi
+    EXPORT AetherLuminaRHTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY include/aether_lumina_rhi DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+install(EXPORT AetherLuminaRHTargets
+    FILE AetherLuminaRHTargets.cmake
+    NAMESPACE AetherLuminaRHI::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/AetherLuminaRHI)
+
+configure_package_config_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/AetherLuminaRHIConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/AetherLuminaRHIConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/AetherLuminaRHI
+)
+
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/AetherLuminaRHIConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMinorVersion
+)
+
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/AetherLuminaRHIConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/AetherLuminaRHIConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/AetherLuminaRHI)

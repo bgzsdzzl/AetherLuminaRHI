@@ -1,5 +1,7 @@
 # AetherLuminaRHI — 工程级 C++20 渲染硬件接口库
 
+**当前版本：0.3.0**
+
 纯 C++20 编译型实现，**无脚本语言运行时依赖**。提供统一的 C++ 抽象，底层分别用各平台原生图形 API 实现：
 
 | 后端 | 原生着色器语言 | 平台 | 状态 |
@@ -84,7 +86,38 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-`glslangValidator` / `dxc` 都是**可选**的：仓库已提交编译好的 `.spv` / `.dxil`，找不到编译器时 CMake 直接复制它们。
+### CMake Presets
+
+也可直接用 Presets 配置/构建/测试：
+
+```powershell
+cmake --preset linux
+cmake --build --preset linux
+ctest --preset linux
+```
+
+Windows 使用 `mingw` 或 `msvc` preset，方式相同。MinGW preset 使用
+`C:/rhi-tools/mingw64/bin/g++.exe`；其他机器请修改 `CMakePresets.json`
+或设置 `CMAKE_CXX_COMPILER`。
+
+### 安装与作为依赖使用
+
+```powershell
+cmake --install build/mingw-makefiles --prefix C:/path/to/prefix
+```
+
+消费者项目：
+
+```cmake
+find_package(AetherLuminaRHI 0.3.0 REQUIRED)
+target_link_libraries(app PRIVATE AetherLuminaRHI::aether_lumina_rhi)
+```
+
+包文件会安装到 `<prefix>/lib/cmake/AetherLuminaRHI/`；Linux 某些发行版可能使用
+`lib64`。
+
+`glslangValidator` / `dxc` 都是**可选**的：仓库已提交编译好的 `.spv` / `.dxil`，
+找不到编译器时 CMake 直接复制它们。
 
 ## CI（多平台）
 
@@ -143,9 +176,9 @@ device->waitIdle();
 
 | 测试 | 检查点 | 失败 |
 |---|---|---|
-| `test_core` | 41 | 0 |
-| `test_render` (D3D12) | 216 | 0 |
-| 构建 | 0 error / 0 warning | — |
+| `test_core` | 10542 | 0 |
+| `test_render` (D3D12 + Vulkan) | 570 | 0 |
+| 构建 | 0 error（警告按编译器/平台不同） | — |
 
 三端（MSVC / MinGW / WSL）构建 + `ctest` 均通过。
 
