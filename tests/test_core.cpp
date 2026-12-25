@@ -2,11 +2,13 @@
 // Core and high-level scheduling unit tests (no GPU required).
 #include "test_common.h"
 #include "aether_lumina_rhi/aether_lumina_rhi.h"
+#include "aether_lumina_rhi/SimpleApi.h"
 #include "memory/MemoryAllocator.h"
 
 #include <cstring>
 #include <memory>
 #include <random>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -466,6 +468,13 @@ static void testBudgetEnforcement() {
     CHECK(stats.heaps[0].allocatedBytes == 1u << 20);
 }
 
+static void testSimpleApi() {
+    // The simple API is additive and header-only; these checks ensure the
+    // helpers are visible and the RAII type stays non-copyable.
+    static_assert(!std::is_copy_constructible_v<SimpleRenderPass>);
+    static_assert(!std::is_copy_assignable_v<SimpleRenderPass>);
+}
+
 static void testShaderLanguageNames() {
     CHECK(std::strcmp(shaderLanguageName(ShaderLanguage::GLSL), "GLSL") == 0);
     CHECK(std::strcmp(shaderLanguageName(ShaderLanguage::HLSL), "HLSL") == 0);
@@ -492,6 +501,7 @@ int main() {
     testLinearAllocator();
     testBudgetEnforcement();
     testMemoryStress();
+    testSimpleApi();
     testShaderLanguageNames();
     return rhi_test::finish("core");
 }

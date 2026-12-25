@@ -11,6 +11,7 @@
 #include "Memory.h"
 #include "Device.h"
 #include "HighLevel.h"
+#include "SimpleApi.h"
 #include "Reflection.h"
 #include "ShaderCompiler.h"
 

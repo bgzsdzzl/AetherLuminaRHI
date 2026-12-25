@@ -8,7 +8,6 @@
 #include <deque>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
 
 namespace aether_lumina_rhi {
 
@@ -117,45 +116,6 @@ private:
     uint64_t totalAllocated_ = 0;
     std::vector<Block> blocks_;
 };
-
-// ---------------------------------------------------------------------------
-// Simple render-pass scope: one call instead of begin/end bookkeeping.
-// ---------------------------------------------------------------------------
-class RHI_API RenderPassScope {
-public:
-    RenderPassScope(ICommandBuffer* cmd, IRenderPass* pass, IFramebuffer* framebuffer,
-                    const Rect2D& area, std::span<const Color4f> clearColors,
-                    float clearDepth = 1.f, uint32_t clearStencil = 0)
-        : cmd_(cmd) {
-        cmd_->beginRenderPass(pass, framebuffer, area, clearColors, clearDepth, clearStencil);
-    }
-
-    ~RenderPassScope() {
-        if (cmd_) cmd_->endRenderPass();
-    }
-
-    RenderPassScope(const RenderPassScope&) = delete;
-    RenderPassScope& operator=(const RenderPassScope&) = delete;
-
-    ICommandBuffer* cmd() const noexcept { return cmd_; }
-
-private:
-    ICommandBuffer* cmd_ = nullptr;
-};
-
-template <typename Fn>
-inline void withRenderPass(ICommandBuffer* cmd, IRenderPass* pass, IFramebuffer* framebuffer,
-                          const Rect2D& area, std::span<const Color4f> clearColors,
-                          float clearDepth, uint32_t clearStencil, Fn&& fn) {
-    RenderPassScope scope(cmd, pass, framebuffer, area, clearColors, clearDepth, clearStencil);
-    std::forward<Fn>(fn)(*scope.cmd());
-}
-
-template <typename Fn>
-inline void withRenderPass(ICommandBuffer* cmd, IRenderPass* pass, IFramebuffer* framebuffer,
-                          const Rect2D& area, std::span<const Color4f> clearColors, Fn&& fn) {
-    withRenderPass(cmd, pass, framebuffer, area, clearColors, 1.f, 0u, std::forward<Fn>(fn));
-}
 
 // ---------------------------------------------------------------------------
 // RenderGraph - dependency analysis, lifetime aliasing and pass scheduling

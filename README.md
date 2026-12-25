@@ -35,7 +35,7 @@
 ## 目录
 
 ```text
-include/aether_lumina_rhi/   公共头文件（Core/Resources/Pipeline/Command/Device/HighLevel/Reflection/ShaderCompiler/ALSL）
+include/aether_lumina_rhi/   公共头文件（Core/Resources/Pipeline/Command/Device/HighLevel/SimpleApi/Reflection/ShaderCompiler/ALSL）
 source/                      Core.cpp、Factory.cpp、HighLevel.cpp、Backends.h
 source/vulkan/               VulkanBackend.cpp、VulkanRayTracing.cpp
 source/d3d12/                D3D12Backend.cpp（Windows 仅）
@@ -120,33 +120,22 @@ target_link_libraries(app PRIVATE AetherLuminaRHI::aether_lumina_rhi)
 `glslangValidator` / `dxc` 都是**可选**的：仓库已提交编译好的 `.spv` / `.dxil`，
 找不到编译器时 CMake 直接复制它们。
 
-### C ABI / 简化渲染通道
+### C ABI / 简单版 API（附加，不改动现有 API）
 
-`include/aether_lumina_rhi/capi.h` 提供第一批 C 接口（不透明句柄 + `alr_error` 返回错误）：创建/销毁实例与设备、创建/销毁/查询缓冲区。它是给 C 以及其他语言 FFI 做调用的基础示例；`examples/c_api_smoke.c` 构成 `c_api_smoke` 目标。
-
-```c
-alr_error err = {0};
-alr_instance* instance = NULL;
-alr_device* device = NULL;
-alr_buffer* buffer = NULL;
-
-alr_create_instance(ALR_BACKEND_VULKAN, &instance, &err);
-alr_device_create(instance, &device, &err);
-alr_buffer_create(device, 16,
-                 ALR_BUFFER_USAGE_TRANSFER_DST | ALR_BUFFER_USAGE_STORAGE,
-                 data, sizeof(data), &buffer, &err);
-```
-
-`HighLevel.h` 也提供了 `RenderPassScope` / `withRenderPass`，把
-`beginRenderPass` / `endRenderPass` 收进一个作用域/lambda：
+现有 C++ API 保持原样：`ICommandBuffer::beginRenderPass` / `endRenderPass`、资源创建、管线、绑定、draw 都没有改名、改签名或替换行为。新加 `include/aether_lumina_rhi/SimpleApi.h` 只提供可选的简化调用：
 
 ```cpp
-withRenderPass(cmd, pass.get(), framebuffer.get(), area, clearColors,
-               [&](ICommandBuffer* cmd) {
-                   cmd->bindPipeline(pipeline.get());
-                   // ... bind resources / draw ...
-               });
+#include <aether_lumina_rhi/SimpleApi.h>
+
+withSimpleRenderPass(cmd, pass.get(), framebuffer.get(), area, clearColors,
+                     [&](ICommandBuffer* cmd) {
+                         simpleDraw(cmd, pipeline.get(), vertexBuffer.get(), 3);
+                     });
 ```
+
+- `SimpleRenderPass` / `withSimpleRenderPass`：把渲染通道的 begin/end 收进作用域/lambda；需要手动控制时仍用原来的 begin/end。
+- `simpleDraw` / `simpleDrawIndexed`：只绑 pipeline、一个 vertex buffer（binding 0）和可选 index buffer，方便快速画基本几何；其他资源绑定仍用完整 API。
+- `capi.h` 提供独立的 C 接口（不透明句柄 + `alr_error`）：创建/销毁实例与设备、创建/销毁/查询缓冲区；`examples/c_api_smoke.c` 构成 `c_api_smoke` 目标。两者都不改变已有的 C++/C ABI 之外的接口。
 
 `IShaderCompiler::create` 现在明确拒绝 `SPIRV` / `DXIL`：那是字节码阶段，
 由 device/pipeline 消费，不是在运行时把它再编译一遍。

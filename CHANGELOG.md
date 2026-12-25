@@ -8,6 +8,7 @@
 - 无
 
 ### 变更
+- 新增 `SimpleApi.h` 简单版 API（`SimpleRenderPass` / `withSimpleRenderPass` / `simpleDraw` / `simpleDrawIndexed`）：仅作附加，未改动/未替换 `beginRenderPass` / `endRenderPass` 及其他现有 API；`HighLevel.h` 恢复原状。
 - 增加 C ABI（`capi.h` / `CApi.cpp`）与 C 冒烟示例 `c_api_smoke`，先覆盖实例/设备/缓冲区创建与销毁。
 - 增加 `ShaderLanguage::SPIRV` / `DXIL` 字节码标识与 `shaderLanguageName`，并让 `IShaderCompiler::create` 明确拒绝字节码输入。
 - 增加 `RenderPassScope` / `withRenderPass`，用作用域/lambda 简化渲染通道 begin/end。

@@ -45,6 +45,7 @@ set(RHI_PUBLIC_HEADERS
     include/aether_lumina_rhi/Memory.h
     include/aether_lumina_rhi/Device.h
     include/aether_lumina_rhi/HighLevel.h
+    include/aether_lumina_rhi/SimpleApi.h
     include/aether_lumina_rhi/Reflection.h
     include/aether_lumina_rhi/ShaderCompiler.h
     include/aether_lumina_rhi/ALSL.h
