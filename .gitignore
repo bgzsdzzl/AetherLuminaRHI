@@ -1,0 +1,15 @@
+build/
+build-msvc/
+build-wsl/
+build-ninja/
+*.obj
+*.o
+*.exe
+*.pdb
+*.ilk
+compile_commands.json
+.vs/
+.vscode/
+.git.sha1.bak/
+
+build.log

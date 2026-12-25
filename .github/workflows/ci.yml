@@ -1,0 +1,280 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  BUILD_TYPE: Release
+
+# Build jobs only need read access; the release job explicitly requests
+# contents:write below (GITHUB_TOKEN is read-only by default).
+permissions:
+  contents: read
+
+# The repository uses extensions.objectFormat=sha256, and GitHub serves it as
+# a SHA-256 remote. actions/checkout initializes its working clone with the
+# default SHA-1 object format, so it fails with:
+#   fatal: mismatched algorithms: client sha1; server sha256
+# We therefore do NOT use actions/checkout: we explicitly install a
+# SHA-256-capable git, then `git init --object-format=sha256` and fetch
+# manually (all refs, so history/tags are complete).
+
+jobs:
+  # ---------------- Linux: GCC + Vulkan + OpenGL ----------------
+  linux-gcc:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install/Update Git (SHA-256 support)
+        run: |
+          # Explicit install: never rely on the runner's preinstalled git.
+          sudo apt-get update || true
+          sudo apt-get install -y software-properties-common || true
+          sudo add-apt-repository -y ppa:git-core/ppa || true
+          sudo apt-get update || true
+          sudo apt-get install -y git || true
+
+          verify_s256() {
+            "$1" init --object-format=sha256 "$RUNNER_TEMP/sha256-check" 2>/dev/null
+            local rc=$?
+            rm -rf "$RUNNER_TEMP/sha256-check"
+            return $rc
+          }
+
+          if verify_s256 /usr/bin/git && verify_s256 "$(command -v git)"; then
+            echo "OK: /usr/bin/git supports SHA-256 ($(/usr/bin/git --version))"
+            echo "OK: PATH git supports SHA-256 ($(git --version))"
+          else
+            echo "ERROR: installed git does not support SHA-256" >&2
+            exit 1
+          fi
+      - name: Checkout (SHA-256 repo)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -e .git ]; then rm -rf .git; fi
+          git init --object-format=sha256
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          pr_ref=()
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            pr_ref=( "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fi
+
+          git -c protocol.version=2 fetch --no-recurse-submodules origin \
+            "+refs/heads/*:refs/remotes/origin/*" \
+            "+refs/tags/*:refs/tags/*" \
+            "${pr_ref[@]}"
+          git checkout -f "$GITHUB_SHA"
+
+          fmt="$(git rev-parse --show-object-format)"
+          echo "checked out ${GITHUB_SHA} (object format: ${fmt})"
+          test "$fmt" = "sha256"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libvulkan-dev libgl1-mesa-dev libx11-dev
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
+      - name: Build
+        run: cmake --build build -j$(nproc)
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+  # ---------------- Windows: MSVC + Vulkan + D3D12 ----------------
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - name: Install/Update Git (SHA-256 support)
+        shell: pwsh
+        run: |
+          # Force-install the latest Git for Windows (SHA-256 capable) and use
+          # its explicit path, instead of relying on the runner default.
+          choco install git --no-progress --accept-license -y --force
+          $gitCmd = Join-Path $env:ProgramFiles 'Git\cmd'
+          Add-Content -Path $env:GITHUB_PATH -Value $gitCmd
+          $git = Join-Path $gitCmd 'git.exe'
+          & $git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-check"
+          if ($LASTEXITCODE -ne 0) { throw "git lacks SHA-256 support" }
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-check"
+          & $git --version
+      - name: Checkout (SHA-256 repo)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $work = $env:GITHUB_WORKSPACE
+          if (Test-Path (Join-Path $work '.git')) {
+            Remove-Item -Recurse -Force (Join-Path $work '.git')
+          }
+
+          # Fail fast if the PATH git cannot create SHA-256 repos.
+          git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-verify"
+          if ($LASTEXITCODE -ne 0) { throw "PATH git lacks SHA-256 support" }
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-verify"
+
+          git init --object-format=sha256
+          git remote remove origin 2>$null
+          git remote add origin "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git"
+
+          $pr_ref = @()
+          if ("${{ github.event_name }}" -eq "pull_request") {
+            $pr_ref = @("+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge")
+          }
+
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" $pr_ref
+          git checkout -f $env:GITHUB_SHA
+
+          $fmt = git rev-parse --show-object-format
+          Write-Output "checked out $env:GITHUB_SHA (object format: $fmt)"
+          if ($fmt -ne 'sha256') { throw "expected sha256 object format, got '$fmt'" }
+      - name: Install Vulkan SDK
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          # choco sets the machine-wide VULKAN_SDK, but running steps never see
+          # it; export it for the rest of the job so find_package(Vulkan) works.
+          $sdk = Get-ChildItem 'C:\VulkanSDK' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $sdk) { throw "Vulkan SDK not found under C:\VulkanSDK" }
+          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+          Write-Output "Vulkan SDK: $($sdk.FullName)"
+        shell: pwsh
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure CMake (MSVC)
+        run: cmake -S . -B build-msvc -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
+        shell: pwsh
+      - name: Build
+        run: cmake --build build-msvc
+        shell: pwsh
+      - name: Run tests
+        run: ctest --test-dir build-msvc --output-on-failure
+        shell: pwsh
+
+  # ---------------- Windows: MinGW + Vulkan + D3D12 + OpenGL ----------------
+  windows-mingw:
+    runs-on: windows-latest
+    steps:
+      - name: Install/Update Git (SHA-256 support)
+        shell: pwsh
+        run: |
+          choco install git --no-progress --accept-license -y --force
+          $gitCmd = Join-Path $env:ProgramFiles 'Git\cmd'
+          Add-Content -Path $env:GITHUB_PATH -Value $gitCmd
+          $git = Join-Path $gitCmd 'git.exe'
+          & $git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-check"
+          if ($LASTEXITCODE -ne 0) { throw "git lacks SHA-256 support" }
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-check"
+          & $git --version
+      - name: Checkout (SHA-256 repo)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $work = $env:GITHUB_WORKSPACE
+          if (Test-Path (Join-Path $work '.git')) {
+            Remove-Item -Recurse -Force (Join-Path $work '.git')
+          }
+
+          git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-verify"
+          if ($LASTEXITCODE -ne 0) { throw "PATH git lacks SHA-256 support" }
+          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-verify"
+
+          git init --object-format=sha256
+          git remote remove origin 2>$null
+          git remote add origin "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git"
+
+          $pr_ref = @()
+          if ("${{ github.event_name }}" -eq "pull_request") {
+            $pr_ref = @("+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge")
+          }
+
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" $pr_ref
+          git checkout -f $env:GITHUB_SHA
+
+          $fmt = git rev-parse --show-object-format
+          Write-Output "checked out $env:GITHUB_SHA (object format: $fmt)"
+          if ($fmt -ne 'sha256') { throw "expected sha256 object format, got '$fmt'" }
+      - name: Install MinGW and Vulkan SDK
+        run: |
+          choco install mingw -y --no-progress
+          choco install vulkan-sdk -y --no-progress
+          # choco sets the machine-wide VULKAN_SDK, but running steps never see
+          # it; export it for the rest of the job so find_package(Vulkan) works.
+          $sdk = Get-ChildItem 'C:\VulkanSDK' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $sdk) { throw "Vulkan SDK not found under C:\VulkanSDK" }
+          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+          Write-Output "Vulkan SDK: $($sdk.FullName)"
+        shell: pwsh
+      - name: Configure CMake (MinGW)
+        run: cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+        shell: pwsh
+      - name: Build
+        run: cmake --build build -j4
+        shell: pwsh
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+        shell: pwsh
+
+  # ---------------- Release: push tag vX.Y.Z ----------------
+  release:
+    needs: [linux-gcc, windows-msvc, windows-mingw]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install/Update Git (SHA-256 support)
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y software-properties-common || true
+          sudo add-apt-repository -y ppa:git-core/ppa || true
+          sudo apt-get update || true
+          sudo apt-get install -y git || true
+
+          verify_s256() {
+            "$1" init --object-format=sha256 "$RUNNER_TEMP/sha256-check" 2>/dev/null
+            local rc=$?
+            rm -rf "$RUNNER_TEMP/sha256-check"
+            return $rc
+          }
+
+          if verify_s256 /usr/bin/git && verify_s256 "$(command -v git)"; then
+            echo "OK: /usr/bin/git supports SHA-256 ($(/usr/bin/git --version))"
+            echo "OK: PATH git supports SHA-256 ($(git --version))"
+          else
+            echo "ERROR: installed git does not support SHA-256" >&2
+            exit 1
+          fi
+      - name: Checkout (SHA-256 repo)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -e .git ]; then rm -rf .git; fi
+          git init --object-format=sha256
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git -c protocol.version=2 fetch --no-recurse-submodules origin \
+            "+refs/heads/*:refs/remotes/origin/*" \
+            "+refs/tags/*:refs/tags/*"
+          git checkout -f "$GITHUB_SHA"
+
+          fmt="$(git rev-parse --show-object-format)"
+          echo "checked out ${GITHUB_SHA} (object format: ${fmt})"
+          test "$fmt" = "sha256"
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

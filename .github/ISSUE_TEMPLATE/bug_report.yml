@@ -1,0 +1,69 @@
+name: Bug Report
+description: 创建一个 Bug 反馈，帮助我们改进 AetherLuminaRHI
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "感谢你为 AetherLuminaRHI 反馈问题！"
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 你使用的提交哈希或 tag（例如 `v0.1.0` 或 `main`）
+      placeholder: 例如 main / v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: backend
+    attributes:
+      label: 后端
+      description: Vulkan / D3D12 / OpenGL
+      placeholder: 例如 D3D12
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 平台 / 编译器
+      description: 例如 Windows MSVC 19.40 / Windows MinGW g++ 16.2 / Ubuntu g++ 15
+      placeholder: 例如 Windows MSVC
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰地描述发生了什么。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 最小可复现步骤或代码片段。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+      description: 你期望发生什么。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 错误输出
+      description: 粘贴构建或测试的完整输出。
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 发送前确认
+      options:
+        - label: 已阅读 CHANGELOG.md 与 README.md 构建说明
+          required: true
+        - label: 已在本地通过 `ctest` 验证
+          required: true
+

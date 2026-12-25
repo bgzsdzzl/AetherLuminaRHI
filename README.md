@@ -1,0 +1,163 @@
+# AetherLuminaRHI — 工程级 C++20 渲染硬件接口库
+
+纯 C++20 编译型实现，**无脚本语言运行时依赖**。提供统一的 C++ 抽象，底层分别用各平台原生图形 API 实现：
+
+| 后端 | 原生着色器语言 | 平台 | 状态 |
+|---|---|---|---|
+| **Vulkan** | GLSL → SPIR-V | Windows / Linux | ✅ 完成 |
+| **D3D12** | HLSL → DXIL | Windows | ✅ 完成 |
+| **OpenGL** | GLSL | Windows (WGL) / Linux (GLX) | ✅ 完成 |
+
+着色器源码在公共层不绑定单一语言：`ShaderDesc` 携带 `source` / `code` 与 `ShaderLanguage`（`GLSL` / `HLSL` / **ALS**），各后端自行编译其原生字节码。新增 **ALSL**（Aether Lumina Shading Language）作为统一源码抽象，通过 `ALSLTranslator` 转译为 HLSL 或 GLSL，再由后端编译为 DXIL / GLSL。
+变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+
+## 能力概览
+
+| 层 | 内容 |
+|---|---|
+| 公共 API | 抽象接口 + `shared_ptr` 句柄、强类型 `Flags<T>`、`Expected<T>` 错误模型、`Backend` 枚举（Vulkan / D3D12 / OpenGL / Null） |
+| 设备层 | `IInstance` / `IAdapter` / `IDevice` / `IQueue`（Graphics、Compute、Transfer）/ `ISwapchain`（Win32 / X11） |
+| 资源层 | Buffer（映射、初始数据上传）、Texture、TextureView、Sampler、Shader（`shaderLanguage()` 语言标识） |
+| 描述与管线 | BindGroupLayout / BindGroup、RenderPass、Framebuffer、Graphics / Compute Pipeline |
+| 命令层 | 渲染通道、绑定、draw/drawIndexed/drawIndirect/drawIndexedIndirect、dispatch/dispatchIndirect、buffer/image 拷贝、显式 barrier、timestamp query、`executeCmds`（D3D12 no-op / Vulkan `vkCmdExecuteCommands`） |
+| 光追 | BLAS/TLAS、Shader Binding Table、RayTracingPipeline、`buildAccelerationStructure` / `traceRays`；Vulkan KHR / D3D12 DXR；OpenGL 返回 `NotSupported` |
+| 诊断 | `IDevice::lastError()` / `lastErrorDetail()` 记录 `create*` 失败原因；资源按 `desc.name` 设置调试名称 |
+| 内存管理 | 子分配器（per memory type free-list、大资源独立块、on-demand placed allocator）、`MemoryStats` 统计 |
+| 调度层 | `ResourceStateTracker`（子资源级精确屏障推导）、`FrameAllocator`（ring buffer + fence）、`RenderGraph`（依赖分析、拓扑排序、死 pass 剔除、多队列计算/拷贝执行、DOT 导出）、`Profiler` |
+| 着色器 | `ShaderDesc` 统一源码/字节码 + `ShaderLanguage`；D3D12 用 dxc 把 HLSL/ALS 编译为 DXIL；OpenGL 用驱动编译器把 GLSL/ALS 编译为 program；Vulkan 用 glslang/dxc 把 GLSL/HLSL 编译为 SPIR-V；Shader 反射；运行时编译 + HotShader 热重载 |
+| 平台 | Windows（Win32 + D3D12 12.1 + OpenGL WGL）、Linux 原生 + WSL（X11/Xlib + Vulkan + OpenGL GLX） |
+
+**后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12` 或 `Backend::OpenGL`。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；OpenGL 需要 OpenGL 4.5 驱动。
+
+## 目录
+
+```text
+include/aether_lumina_rhi/   公共头文件（Core/Resources/Pipeline/Command/Device/HighLevel/Reflection/ShaderCompiler/ALSL）
+source/                      Core.cpp、Factory.cpp、HighLevel.cpp、Backends.h
+source/vulkan/               VulkanBackend.cpp、VulkanRayTracing.cpp
+source/d3d12/                D3D12Backend.cpp（Windows 仅）
+source/opengl/               OpenGLBackend.cpp（WGL/GLX）
+source/ALSLTranslator.cpp    ALSL → HLSL / GLSL 转译器
+shaders/                     GLSL + HLSL 源码及已编译的 .spv / .dxil
+tests/                       核心单测 + 双后端 GPU 集成测试 + 嵌入着色器
+examples/                    triangle.cpp（Win32 / X11 窗口 + swapchain）
+tools/                       PowerShell 构建/测试/诊断工具（非脚本运行时，仅辅助本地开发）
+.github/                     CI 工作流与 GitHub 模板
+```
+
+## 构建
+
+环境要求：CMake ≥ 3.20、C++20 编译器（g++ ≥ 11 / clang++ ≥ 14 / MSVC 19.40+）。
+
+### Windows（MinGW-w64，D3D12 + Vulkan + OpenGL）
+
+```powershell
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+```
+
+也可用本地工具一键构建：
+
+```powershell
+.\tools\build.ps1 All Release   # MSVC + MinGW（依 tools/README.md 说明）
+.\tools\test.ps1 All            # 运行 core + render 测试
+```
+
+### Windows（MSVC，Vulkan + D3D12）
+
+```powershell
+# 需 VS2022/2026 + Windows SDK + Vulkan SDK
+cmake -S . -B build-msvc -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build-msvc
+ctest --test-dir build-msvc --output-on-failure
+```
+
+### 原生 Linux / WSL（Vulkan + OpenGL GLX）
+
+```bash
+# Ubuntu / Debian
+sudo apt install -y build-essential cmake libvulkan-dev libgl1-mesa-dev libx11-dev
+
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+ctest --test-dir build --output-on-failure
+```
+
+`glslangValidator` / `dxc` 都是**可选**的：仓库已提交编译好的 `.spv` / `.dxil`，找不到编译器时 CMake 直接复制它们。
+
+## CI（多平台）
+
+见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)，矩阵覆盖：
+
+- **Ubuntu**：g++ + Vulkan + OpenGL（GLX）
+- **Windows (MinGW)**：g++ + Vulkan + D3D12 + OpenGL（WGL）
+- **Windows (MSVC)**：cl + Vulkan + D3D12
+
+每次 push / pull request 自动执行 `cmake 配置 → 构建 → ctest`，`test_core` 与 `test_render` 必须 0 failure。发版通过 push tag `vX.Y.Z` 触发（CI 自动创建 Release，不直接调用 Releases API）。
+
+## 运行示例
+
+```powershell
+# Windows
+cd build
+triangle_example.exe shaders          # Vulkan
+triangle_example.exe shaders d3d12    # D3D12 12.1
+triangle_example.exe shaders opengl   # OpenGL 4.5（需窗口环境）
+```
+
+```bash
+# Linux（原生 / WSL）
+cd build && ./triangle_example shaders
+```
+
+无头/无显示器环境下 `triangle_example` 会因缺少窗口退出（非代码问题），`test_core` / `test_render` 为纯单元测试，可在无头环境直接运行。
+
+## 快速示例
+
+```cpp
+InstanceDesc desc{};
+desc.preferredBackend = Backend::OpenGL;  // 或 Vulkan / D3D12
+auto instance = aether_lumina_rhi::createInstance(desc);
+auto device = instance.value()->createDevice({});
+
+aether_lumina_rhi::BufferDesc bufferDesc{};
+bufferDesc.size = 1024;
+bufferDesc.usage = aether_lumina_rhi::BufferUsage::Uniform |
+                   aether_lumina_rhi::BufferUsage::TransferDst;
+bufferDesc.memory = aether_lumina_rhi::MemoryUsage::CpuToGpu;
+auto buffer = device->createBuffer(bufferDesc);
+
+auto cmd = device->createCommandBuffer(aether_lumina_rhi::QueueType::Graphics);
+cmd->begin(aether_lumina_rhi::CommandBufferUsage::OneTimeSubmit);
+// ... 编码命令
+cmd->end();
+
+aether_lumina_rhi::SubmitDesc submit{};
+submit.commandBuffers = {cmd.get()};
+device->getQueue(aether_lumina_rhi::QueueType::Graphics)->submit(submit);
+device->waitIdle();
+```
+
+## 验证结果（当前主分支）
+
+| 测试 | 检查点 | 失败 |
+|---|---|---|
+| `test_core` | 41 | 0 |
+| `test_render` (D3D12) | 216 | 0 |
+| 构建 | 0 error / 0 warning | — |
+
+三端（MSVC / MinGW / WSL）构建 + `ctest` 均通过。
+
+---
+
+## 许可证 / License
+
+本项目采用 **GNU Lesser General Public License v3.0 (LGPL-3.0)**。
+
+- GNU GPL v3 全文：[`COPYING`](COPYING)
+- GNU LGPL v3 全文：[`COPYING.LESSER`](COPYING.LESSER)
+- GitHub 识别文件：[`LICENSE`](LICENSE)（内容同 `COPYING.LESSER`）
+
+*Copyright (C) 2026 bgzsdzzl*
+

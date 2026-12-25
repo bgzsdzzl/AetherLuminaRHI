@@ -1,0 +1,92 @@
+# AetherLuminaRHI 变更日志
+
+本项目采用基于 [Keep a Changelog](https://keepachangelog.com/) 的格式，并遵循 [语义化版本](https://semver.org/)。
+
+## [Unreleased]
+
+### 新增
+- 无
+
+### 变更
+- 无
+
+### 修复
+- 无
+
+### 验证
+- 无
+
+---
+
+## [1.3.0] — 2026-12-20
+
+### 新增
+- **Pipeline cache 持久化**：`DeviceDesc::pipelineCachePath` + `IDevice::savePipelineCache()`——设备创建时从文件播种 `VkPipelineCache`，显式保存/析构兜底写回；D3D12（驱动自管 PSO 缓存）/OpenGL 忽略并返回 false。
+- **分配器 stress 测试**：`test_core` 三策略 × 2 万随机操作（alloc/free/defrag 会话混合）+ 账本-平台一致性断言，逼出并修复 Buddy 的三处 use-after-erase（free/commit/plan rollback 中 erase 后读 `u.order`）、allocate 返回 chunk 粒度（应返回请求大小）与空块判定依赖簿记状态三处缺陷。
+- **分配器 benchmark**：`bench_memory`（手动运行，不进 ctest）——FreeList/Buddy/Linear 的 alloc/free/churn/defrag 吞吐与回收量化。
+- **D3D12 Tier-2 placed 纹理**：非附着、非 MSAA 纹理经 `GetResourceAllocationInfo` 精确取尺寸/对齐后走 placed 分配器（Tier 1 / RT/DS / MSAA 仍 committed），分配失败自动回退 committed。
+- **D3D12 纹理迁移**：`defragment` 扩展到 placed 纹理（保守子集：tracker 状态为 COMMON 才搬），`CopyResource` + 显式 COMMON→COPY_SOURCE / COPY_DEST→COMMON 屏障，迁移后 tracker 置 COMMON；Vulkan 侧纹理无 layout 跟踪，本轮诚实跳过（计入 skipped）。
+- **Linear ring 策略**（`AllocatorStrategy::Linear`）：每块 bump-pointer O(1) 分配，块清空自动 rewind 复用（超出保留数才释放），为 RenderGraph 帧内 transient 高频 churn 设计；线性布局无碎片，无需 defrag。
+- **预算感知分配**：`AllocatorDesc::enforceBudget`（默认开），专用分配/新块创建前经 `IPlatformHeap::budget()` 检查驱动段用量，超预算直接拒绝（返回 OOM 而非驱动崩溃）；预算后端不可报告时自动退化为不限制。
+- **per-heap 统计**：`MemoryStats` 新增 `heaps[8]` / `heapStatsCount`（`MemoryHeapStats`：按内存类型的 allocated/used/blockCount），三策略统一聚合（子分配块 + 专用账本）。
+- **碎片整理 pass**：`ISubAllocator` 三段式迁移会话（`planDefrag` 预留目标位并冻结源 / `commitDefrag` 释放旧空间并回收腾空块 / `abortDefrag` 回滚），FreeList 与 Buddy 双策略实现（used 账本 + 块腾空策略 + 会话内目标块隔离，杜绝"目标块被同会话回收"）；`IDevice::defragment(DefragDesc) -> DefragResult`（默认 `NotSupported`），Vulkan 路径 = 重建 `VkBuffer` + 重绑 + `vkCmdCopyBuffer`，D3D12 路径 = `CreatePlacedResource` + `CopyBufferRegion`，执行前 GPU waitIdle，迁移内容逐字节保持；mapped buffer 自动跳过。
+- **纯 CPU 内存单测**：`test_core` 用 mock `IPlatformHeap` 验证 FreeList/Buddy 的 plan/abort/commit、块回收与账本一致性（无 GPU 依赖）。
+- **统一内存能力问卷**：`MemoryCapabilities` / `MemoryHeapInfo` / `DeviceMemoryInfo` / `MemoryBudget`（公共 `Memory.h`），`IDevice::memoryCapabilities()` 查询后端可进行的内存操作（预算查询来源、专用分配、device address、host visible、堆/类型数）；`VulkanMemory` / `D3D12Memory` / `OpenGLMemory` 每后端一个文件统一上报。
+- **内存管理分层拆分**：`source/memory/` 四对头源文件（`MemoryTypes`、`MemoryPlatform`、`MemoryAllocator`、`MemoryStrategies`），策略类声明与实现分离，加新后端 = 抄一个内存外观文件，加新策略 = 加一对文件。
+- **可插拔内存管理层**：公共头 `include/aether_lumina_rhi/Memory.h`（`AllocatorStrategy`：`FreeList` / `Buddy` / `Linear`，`AllocatorDesc`：块大小/专用阈值/空块保留/预算强制），`DeviceDesc::allocator` 按设备选择策略；内部抽象 `IPlatformHeap` 平台桥接 + `ISubAllocator` 策略接口，best-fit 空闲链表 + 伙伴系统，Vulkan/D3D12 共用一套算法。
+- 测试：`testPluggableAllocator` 用 Buddy/Linear 策略创建第二台设备验证可插拔性；`testMemoryStats` 增加一致性断言；`testDefragment` 覆盖 buffer 迁移 + 数据逐字节完整性 + 纹理迁移内容保持。
+
+### 变更
+- `MemoryStats` 扩展：`freeBytes`、`largestFreeChunkBytes`、`fragmentationPercent`、`dedicatedCount`、`allocatorStrategy`、`budgetBytes`/`budgetUsedBytes`（Vulkan 经 `VK_EXT_memory_budget`，D3D12 经 `IDXGIAdapter3::QueryVideoMemoryInfo`）、`reclaimedBytes`/`reclaimCount`（空块回收统计）。
+- 空闲链表策略升级为 **best-fit**（旧版 first-fit），Vulkan 侧新增空块回收（旧版空块永不释放），支持 `retainEmptyBlocks` 暖块保留抗抖动。
+- 版本号 1.0.0 → 1.3.0（`CMakeLists.txt` project VERSION 与 `Core.h` 版本宏同步）。
+
+### 变更
+- Vulkan/D3D12 后端的内存子分配器收敛到公共抽象层：后端各保留一个平台桥接类（`VulkanPlatformHeap` / `D3D12PlatformHeap`，各约 40 行），专用分配、best-fit、空块回收、统计全部在 `source/Memory.cpp` 实现。
+
+### 修复
+- 无
+
+### 验证
+- MinGW g++（Windows）构建通过（-Wall -Wextra -Wpedantic）；ctest 2/2 通过。
+- `test_core` 纯 CPU **123 checks**（双策略 defrag 会话 + Linear churn 复用 + 预算拒绝 + per-heap 聚合）；`test_render` 真机（AMD Radeon）Vulkan + D3D12 双后端 **560 checks / 0 failures**。
+- 碎片整理真机输出：buffer `moved=32 reclaimed=67108864 blocks=1`（双后端一致）；纹理迁移 D3D12 `textures=1 reclaimed=1048576`（Buddy 1MB 块腾空），Vulkan 诚实跳过，迁移后内容 memcmp 逐字节一致。
+- 碎片整理真机输出（双后端一致）：`moved=32 skipped=0 reclaimed=67108864 blocks=1`——32 个 buffer 迁移，回收整 64MB 块，memcmp 数据逐字节一致。
+- 能力问卷真机输出：Vulkan `heaps=3 types=16`（本机驱动无 VK_EXT_memory_budget，诚实上报 unavailable）；D3D12 `budget=1 (IDXGIAdapter3) heaps=2 types=0`。
+
+---
+
+## [0.1.0] — 2026-12-20
+
+### 新增
+- Vulkan + D3D12 12.1 双后端：Instance/Adapter/Device/Queue/Swapchain、Buffer/Texture/TextureView/Sampler/Shader、BindGroup、RenderPass/Framebuffer、Graphics/Compute Pipeline、命令编码、Fence/Semaphore/timestamp。
+- **OpenGL 4.5 core 后端**（Windows WGL / Linux GLX）：完整的资源/命令/同步接口，ALSL → GLSL 转译后用驱动编译器生成 program，光追/DescriptorArray 返回 `NotSupported`。
+- **ALSL**（Aether Lumina Shading Language）统一着色器源码抽象：`include/aether_lumina_rhi/ALSL.h` + `source/ALSLTranslator.cpp`，实现 ALSL → HLSL / GLSL 源码转译（类型、采样 `texture(...)`、绑定标注 `[[binding(set, slot)]]`、语义 `[[semantic("...")]]`、入口点重命名）。
+- `ShaderDesc` 新增 `source` / `sourceSize` 字段与 `ShaderLanguage::ALS`；`IShader` 新增纯虚函数 `shaderLanguage()`；三后端均已适配。
+- 内存子分配器、`MemoryStats`、`ResourceStateTracker`、`FrameAllocator`、`RenderGraph`（依赖分析、死 pass 剔除、多队列执行、DOT 导出）、`Profiler`。
+- 着色器工具链：Shader 反射（SPIR-V / DXIL）、glslang/dxc 运行时编译、HotShader 热重载；`ShaderDesc`、`ShaderLanguage`、`IShader::shaderLanguage()`。
+- Descriptor Array / bindless 描述符更新。
+- 光追公共 API 与 Vulkan / D3D12 后端实现：BLAS/TLAS、SBT、RayTracingPipeline、`traceRays`；WARP / llvmpipe 软件适配器上真实执行 BLAS → TLAS → traceRays。
+- **GPU timestamp 采样**：OpenGL `glQueryCounter`/`glGetQueryObjectui64v` 补全，三后端（D3D12/Vulkan/OpenGL）`writeTimestamp`/`getResults`/`resetQueryPool` 均可用；`RenderGraph` 普通 compute/graphics/transfer pass 也记录 GPU 时间戳区间（P3 性能采样）。
+- **命令缓冲区生命周期同步**：D3D12 设备级提交 fence，`submit` 后 signal，`begin()`/`reset()` 前等待，避免 GPU 仍在执行时重用命令列表（P3 线程与生命周期）。
+- **GPU 驱动间接渲染**：`drawIndexedIndirect` / `dispatchIndirect`（公共 API + D3D12 `ExecuteIndirect` 签名 / Vulkan `vkCmd*` / OpenGL `MultiDraw*Indirect`/`DispatchComputeIndirect`）（P4）。
+
+### 变更
+- 仓库对象格式从 SHA-1 迁移为 **SHA-256**（`git init --object-format=sha256` 重建，提交历史完整保留）。
+- `Backend` 枚举新增 `OpenGL`：`{ Vulkan, D3D12, OpenGL, Null }`。
+- `Factory.cpp` 新增 `Backend::OpenGL` 分支，调用 `opengl::createOpenGLInstance`；`Backends.h` 追加声明。
+- `CMakeLists.txt` 加入 `source/opengl/OpenGLBackend.cpp` 与 `include/.../ALSL.h`；Windows 链接 `opengl32`，Unix 链接 `OpenGL::GL`。
+- 项目名统一为 `AetherLuminaRHI`（替换 `AETHER_LUMINA_RHI` / `AETHERLUMINARHI`），VERSION `0.1.0`；C++ 命名空间 `aether_lumina_rhi` 与目录 `include/aether_lumina_rhi/` 保持不变。
+
+### 修复
+- D3D12 `compileHlslToDxil` 改用 dxc 命令行（避免 MinGW 下 COM 接口兼容性问题）。
+- 修复 `OpenGLBackend.cpp` 函数指针加载模板推导、`do { } while (0)` 宏分号、`Flags<BufferUsage>` 比较、`GL_BGRA8` 等编译问题。
+
+### 验证
+- 构建：0 error（MSVC / MinGW / WSL）
+- `test_core`：41 checks, 0 failures
+- `test_render`：258 checks, 0 failures（Vulkan + D3D12，含 indirect 渲染新增用例）
+- 三平台 CI 矩阵：Ubuntu GCC、Windows MSVC、Windows MinGW，均跑 `ctest`；tag `vX.Y.Z` 自动创建 GitHub Release。
+
+---
+
