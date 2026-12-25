@@ -109,6 +109,7 @@ private:
         BufferPtr buffer;
         FencePtr fence;
         uint64_t offset = 0;
+        void* base = nullptr;
     };
     IDevice* device_ = nullptr;
     uint64_t blockSize_ = 0;

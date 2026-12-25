@@ -474,18 +474,26 @@ public:
     OpenGLBuffer(DeviceStatePtr state, const BufferDesc& desc, GLuint buffer)
         : state_(std::move(state)), desc_(desc), buffer_(buffer) {}
     ~OpenGLBuffer() override {
+        if (mapped_) gl_UnmapNamedBuffer(buffer_);
         if (buffer_ && state_) gl_DeleteBuffers(1, &buffer_);
     }
     const BufferDesc& desc() const noexcept override { return desc_; }
     uint64_t size() const noexcept override { return desc_.size; }
     void* map() noexcept override {
         if (!buffer_) return nullptr;
-        return gl_MapNamedBufferRange(
-            buffer_, 0, (GLsizeiptr)desc_.size,
-            GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+        if (!mapped_) {
+            mapped_ = gl_MapNamedBufferRange(
+                buffer_, 0, (GLsizeiptr)desc_.size,
+                GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+            if (!mapped_) return nullptr;
+        }
+        return mapped_;
     }
     void unmap() noexcept override {
-        if (buffer_) gl_UnmapNamedBuffer(buffer_);
+        if (mapped_) {
+            gl_UnmapNamedBuffer(buffer_);
+            mapped_ = nullptr;
+        }
     }
     void flushMappedRange(uint64_t, uint64_t) noexcept override {}
     uint64_t deviceAddress() const noexcept override { return 0; }
@@ -498,6 +506,7 @@ private:
     DeviceStatePtr state_;
     BufferDesc desc_{};
     GLuint buffer_ = 0;
+    void* mapped_ = nullptr;
 };
 
 // ===========================================================================

@@ -147,7 +147,14 @@ FrameAllocator::FrameAllocator(const FrameAllocatorDesc& desc)
     }
 }
 
-FrameAllocator::~FrameAllocator() = default;
+FrameAllocator::~FrameAllocator() {
+    for (auto& block : blocks_) {
+        if (block.base && block.buffer) {
+            block.buffer->unmap();
+            block.base = nullptr;
+        }
+    }
+}
 
 void FrameAllocator::beginFrame() noexcept {
     if (blocks_.empty()) return;
@@ -164,15 +171,17 @@ Expected<FrameAllocator::Allocation> FrameAllocator::allocate(uint64_t size, uin
     Block& block = blocks_[currentFrame_];
     const uint64_t aligned = (block.offset + alignment - 1) & ~(static_cast<uint64_t>(alignment) - 1);
     if (aligned + size > blockSize_) return unexpected(Error::OutOfMemory);
-    void* base = block.buffer->map();
-    if (!base) return unexpected(Error::OutOfMemory);
+    if (block.base == nullptr) {
+        block.base = block.buffer->map();
+        if (!block.base) return unexpected(Error::OutOfMemory);
+    }
     block.offset = aligned + size;
     totalAllocated_ += size;
     Allocation result{};
     result.buffer = block.buffer.get();
     result.offset = aligned;
     result.size = size;
-    result.mapped = static_cast<std::byte*>(base) + aligned;
+    result.mapped = static_cast<std::byte*>(block.base) + aligned;
     return result;
 }
 
