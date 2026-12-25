@@ -25,6 +25,7 @@
 ## [Unreleased]
 
 ### 新增
+- **D3D11 后端（0.4 原型，Windows MSVC 仅）**：`source/d3d11/D3D11Backend.cpp` + `D3D11Memory.h/.cpp`，通过统一内存管理（`D3D11Memory` facade + 可插拔子分配器）实现 buffer 子分配（parent + offset）、纹理专用块、着色器编译（HLSL → DXBC  via `D3DCompile`，ALSL → HLSL）、图形/计算管线、bind group/布局、命令缓冲区（即时上下文）、拷贝（buffer→buffer）、核心 draw/dispatch/indirect、`pipelineBarrier` 为 no-op（隐式同步）、push constants（专用 CB @ register 0）、fence/semaphore（CPU 侧）、query pool（NotSupported）、swapchain（NotSupported）、光追/加速结构/SBT/描述符数组（NotSupported）。`Backend` 枚举追加 `D3D11`（增量式，不改动现有 API）；`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；MinGW 不编译 D3D11（缺 `d3d11.h`/`d3dcompiler.h` 与导入库）。
 - Vulkan 增加 `InstanceDesc::vulkanApiVersion`（0 = 1.3）：支持 1.0 / 1.1 / 1.2 / 1.3。1.2+ 启用 buffer device address / 光追；1.1 走 `VK_KHR_buffer_device_address`；1.0 只用 core 特性。`test_render` 新增 1.0/1.1 设备 + 缓冲区测试（当前 574 checks）。
 
 ### 变更
@@ -37,7 +38,7 @@
 - 无
 
 ### 验证
-- 无
+- MSVC（Windows SDK 10.0.22621.0）：D3D11 后端编译 0 error；`ctest` 2/2 通过（`test_core`、`test_render` 均 0 failure；D3D11 已编译进库，`test_render` 尚未加入 D3D11 分支，GPU 端三角/计算/内存/defrag 测试待接入）。
 
 ---
 

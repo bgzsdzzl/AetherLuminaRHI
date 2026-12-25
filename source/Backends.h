@@ -12,6 +12,9 @@ Expected<InstancePtr> createVulkanInstance(const InstanceDesc& desc);
 namespace aether_lumina_rhi::d3d12 {
 Expected<InstancePtr> createD3D12Instance(const InstanceDesc& desc);
 }
+namespace aether_lumina_rhi::d3d11 {
+Expected<InstancePtr> createD3D11Instance(const InstanceDesc& desc);
+}
 #endif
 
 #if defined(_WIN32) || defined(__linux__)

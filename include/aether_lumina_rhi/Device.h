@@ -25,7 +25,7 @@ using RayTracingPipelinePtr = std::shared_ptr<IRayTracingPipeline>;
 // ---------------------------------------------------------------------------
 // Descriptors
 // ---------------------------------------------------------------------------
-enum class Backend : uint32_t { Vulkan, D3D12, OpenGL, Null };
+enum class Backend : uint32_t { Vulkan, D3D12, OpenGL, Null, D3D11 };
 
 struct InstanceDesc {
     bool enableValidation = false;
