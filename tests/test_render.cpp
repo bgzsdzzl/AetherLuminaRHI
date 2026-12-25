@@ -39,7 +39,7 @@ struct Fixture {
     const void* closestHitShader = nullptr;
     size_t closestHitShaderSize = 0;
 
-    bool create(Backend selected) {
+    bool create(Backend selected, uint32_t vulkanApiVersion = 0) {
         backend = selected;
         if (backend == Backend::Vulkan) {
             vertexShader = rhi_test::triangleVertSpv;
@@ -70,6 +70,7 @@ struct Fixture {
         }
         InstanceDesc instanceDesc{};
         instanceDesc.preferredBackend = backend;
+        instanceDesc.vulkanApiVersion = vulkanApiVersion;
         instanceDesc.enableValidation = true;
         auto result = createInstance(instanceDesc);
         if (!result) {
@@ -1643,6 +1644,16 @@ int main() {
         testAllocatorAndProfiler(fixture);
         testPipelineCache(fixture);
         fixture.device->waitIdle();
+    }
+
+    // Old Vulkan core paths must still render, not only create a device.
+    for (uint32_t version : {0x01000000u, 0x01010000u}) {  // 1.0, 1.1
+        Fixture legacy;
+        if (!legacy.create(Backend::Vulkan, version)) continue;
+        std::printf("=== vulkan legacy 0x%X ===\n", version);
+        testTriangle(legacy);
+        testCompute(legacy);
+        legacy.device->waitIdle();
     }
     return rhi_test::finish("render");
 }
