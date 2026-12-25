@@ -20,6 +20,12 @@ Expected<InstancePtr> createInstance(const InstanceDesc& desc) {
 #else
             return unexpected(Error::NotSupported);
 #endif
+        case Backend::OpenGLES:
+#if defined(_WIN32) || defined(__linux__)
+            return opengl::createOpenGLESInstance(desc);
+#else
+            return unexpected(Error::NotSupported);
+#endif
         case Backend::OpenGL:
 #if defined(_WIN32) || defined(__linux__)
             return opengl::createOpenGLInstance(desc);
@@ -37,6 +43,7 @@ const char* backendName(Backend backend) noexcept {
         case Backend::D3D12: return "D3D12 (12.1)";
         case Backend::D3D11: return "D3D11";
         case Backend::OpenGL: return "OpenGL (4.5)";
+        case Backend::OpenGLES: return "OpenGL ES";
         case Backend::Null: return "Null";
     }
     return "Unknown";

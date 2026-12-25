@@ -20,6 +20,7 @@ Expected<InstancePtr> createD3D11Instance(const InstanceDesc& desc);
 #if defined(_WIN32) || defined(__linux__)
 namespace aether_lumina_rhi::opengl {
 Expected<InstancePtr> createOpenGLInstance(const InstanceDesc& desc);
+Expected<InstancePtr> createOpenGLESInstance(const InstanceDesc& desc);
 }
 #endif
 

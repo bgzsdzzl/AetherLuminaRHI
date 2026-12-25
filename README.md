@@ -8,8 +8,9 @@
 |---|---|---|---|
 | **Vulkan** | GLSL → SPIR-V | Windows / Linux | ✅ 完成 |
 | **D3D12** | HLSL → DXIL | Windows | ✅ 完成 |
-| **OpenGL** | GLSL | Windows (WGL) / Linux (GLX) | ✅ 完成 |
+| **OpenGL** | GLSL | Windows (WGL) / Linux (GLX) | ✅ 完成（3.3/4.0/4.1/4.3/4.5/4.6 版本选择 via `InstanceDesc::openglApiVersion`） |
 | **D3D11** | HLSL → DXBC (`D3DCompile`) | Windows (MSVC only) | 🔧 0.4 原型（buffer/texture/pipeline/compute/copy/defrag；无 swapchain/光追） |
+| **OpenGL ES** | GLSL ES | Linux (EGL) / Windows (ANGLE EGL) | 🔧 0.4 API 预留（`Backend::OpenGLES`；EGL 实现需平台 libEGL/ANGLE，当前返回 `NotSupported`） |
 
 着色器源码在公共层不绑定单一语言：`ShaderDesc` 携带 `source` / `code` 与 `ShaderLanguage`（`GLSL` / `HLSL` / **ALS**，以及 `SPIR-V` / `DXIL` 预编译字节码），各后端自行编译其原生字节码。新增 **ALSL**（Aether Lumina Shading Language）作为统一源码抽象，通过 `ALSLTranslator` 转译为 HLSL 或 GLSL，再由后端编译为 DXIL / GLSL。
 变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
@@ -31,7 +32,7 @@
 | 着色器 | `ShaderDesc` 统一源码/字节码 + `ShaderLanguage`；D3D12 用 dxc 把 HLSL/ALS 编译为 DXIL；OpenGL 用驱动编译器把 GLSL/ALS 编译为 program；Vulkan 用 glslang/dxc 把 GLSL/HLSL 编译为 SPIR-V；Shader 反射；运行时编译 + HotShader 热重载 |
 | 平台 | Windows（Win32 + D3D12 12.1 + OpenGL WGL）、Linux 原生 + WSL（X11/Xlib + Vulkan + OpenGL GLX） |
 
-**后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12`、`Backend::OpenGL` 或 `Backend::D3D11`（仅 Windows MSVC）。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；D3D11 为 0.4 原型，仅 MSVC（MinGW 缺 `d3d11.h`/`d3dcompiler.h` 与导入库），链接 `d3d11 d3dcompiler`；OpenGL 需要 OpenGL 4.5 驱动。
+**后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12`、`Backend::OpenGL`、`Backend::D3D11`（仅 Windows MSVC）或 `Backend::OpenGLES`（API 预留，EGL 平台）。OpenGL 支持通过 `InstanceDesc::openglApiVersion`（编码 `major*100+minor`，0 = 默认）请求 3.3/4.0/4.1/4.3/4.5/4.6 等版本，驱动返回最接近的可用上下文，实际版本在 `DeviceInfo::apiVersion` 中报告。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；D3D11 为 0.4 原型，仅 MSVC（MinGW 缺 `d3d11.h`/`d3dcompiler.h` 与导入库），链接 `d3d11 d3dcompiler`；OpenGL 需要 OpenGL 4.5+ 驱动；OpenGL ES 需要 EGL 库（Linux libEGL，Windows 需 ANGLE）。
 
 Vulkan 版本可用 `InstanceDesc::vulkanApiVersion` 指定（0 = 1.3，例如 `0x01000000` = 1.0、`0x01010000` = 1.1）。1.2+ 启用 buffer device address / 光追；1.1 使用 `VK_KHR_buffer_device_address`；1.0 只走 core 特性，不启用需要更高版本的扩展。
 
@@ -151,6 +152,7 @@ withSimpleRenderPass(cmd, pass.get(), framebuffer.get(), area, clearColors,
 - **Ubuntu**：g++ + Vulkan + OpenGL（GLX）
 - **Windows (MinGW)**：g++ + Vulkan + D3D12 + OpenGL（WGL）
 - **Windows (MSVC)**：cl + Vulkan + D3D12 + D3D11（原型）
+- OpenGL ES：当前 API 预留，EGL 实现依赖平台 libEGL/ANGLE，CI 不强制
 
 每次 push / pull request 自动执行 `cmake 配置 → 构建 → ctest`，`test_core` 与 `test_render` 必须 0 failure。发版通过 push tag `vX.Y.Z` 触发（CI 自动创建 Release，不直接调用 Releases API）。
 
@@ -204,9 +206,11 @@ device->waitIdle();
 | `test_core` | 10551 | 0 |
 | `test_render` (D3D12 + Vulkan) | 574 | 0 |
 | `test_render` (D3D11 原型) | 设备/buffer/memory/defrag 可编译，GPU 测试待接入 | — |
+| OpenGL 版本选择 | 3.3/4.0/4.1/4.3/4.5/4.6 context 创建，`DeviceInfo::apiVersion` 报告实际版本 | — |
+| OpenGL ES (`Backend::OpenGLES`) | API 入口返回 `NotSupported`（需 EGL/ANGLE） | — |
 | 构建 | 0 error（警告按编译器/平台不同） | — |
 
-三端（MSVC / MinGW / WSL）构建 + `ctest` 均通过。D3D11 仅 MSVC 验证通过（`ctest` 2/2，D3D11 后端编译进库但 `test_render` 尚未加入 D3D11 分支）。
+三端（MSVC / MinGW / WSL）构建 + `ctest` 均通过。D3D11 仅 MSVC 验证通过（`ctest` 2/2，D3D11 后端编译进库但 `test_render` 尚未加入 D3D11 分支）。OpenGL 版本选择在 MSVC 下编译通过（GPU context 创建需显示器环境，ctest 为纯单元测试不覆盖）。
 
 ---
 

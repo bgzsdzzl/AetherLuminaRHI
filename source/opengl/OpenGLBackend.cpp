@@ -1334,7 +1334,7 @@ public:
     const char* name() const noexcept override { return name_.c_str(); }
     bool isDiscrete() const noexcept override { return true; }
     bool isSoftware() const noexcept override { return false; }
-    uint32_t apiVersion() const noexcept override { return 450000; }  // 4.5
+    uint32_t apiVersion() const noexcept override { return 0; }  // actual version in DeviceInfo
     void* nativeHandle() const noexcept override { return nullptr; }
 
 private:
@@ -1399,16 +1399,34 @@ public:
         wglMakeCurrent(nullptr, nullptr);
         wglDeleteContext(tempRC);
 
-        // Real 4.5 context.
-        const int attribs[] = {
-            WGL_CONTEXT_MAJOR_VERSION_ARB, 4,
-            WGL_CONTEXT_MINOR_VERSION_ARB, 5,
-            WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
-            0,
-        };
-        HGLRC rc = wglCreateContextAttribsARB_fn(hDC_, nullptr, attribs);
+        // Real OpenGL context, with optional version hint from
+        // InstanceDesc::openglApiVersion (encoded major*100+minor, 0 = default).
+        int reqMajor = 4, reqMinor = 5;
+        if (desc_.openglApiVersion != 0) {
+            reqMajor = static_cast<int>(desc_.openglApiVersion / 100);
+            reqMinor = static_cast<int>(desc_.openglApiVersion % 100);
+            if (reqMajor < 3) { reqMajor = 3; reqMinor = 3; }
+            if (reqMajor > 4 || (reqMajor == 4 && reqMinor > 6)) {
+                reqMajor = 4; reqMinor = 6;
+            }
+        }
+        // Try the requested version first, then fall back downward until a
+        // context is created (drivers may not expose every version).
+        HGLRC rc = nullptr;
+        for (int major = reqMajor; major >= 3 && !rc; --major) {
+            int startMinor = (major == reqMajor) ? reqMinor : 9;
+            for (int minor = startMinor; minor >= 0 && !rc; --minor) {
+                const int attribs[] = {
+                    WGL_CONTEXT_MAJOR_VERSION_ARB, major,
+                    WGL_CONTEXT_MINOR_VERSION_ARB, minor,
+                    WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+                    0,
+                };
+                rc = wglCreateContextAttribsARB_fn(hDC_, nullptr, attribs);
+            }
+        }
         if (!rc) {
-            RHI_ERROR("opengl", "wglCreateContextAttribsARB failed (no GL 4.5)");
+            RHI_ERROR("opengl", "wglCreateContextAttribsARB failed (no core GL context)");
             return;
         }
         if (!wglMakeCurrent(hDC_, rc)) {
@@ -1452,6 +1470,17 @@ public:
                 std::memcpy(state_->info.vendorName, vendor, n);
                 state_->info.vendorName[n] = '\0';
             }
+            // Query and parse the actual GL version (e.g. "4.6.0 NVIDIA ...").
+            state_->info.apiVersion = 0;
+            if (glGetString) {
+                const GLubyte* version = glGetString(GL_VERSION);
+                if (version) {
+                    int major = 0, minor = 0;
+                    if (std::sscanf((const char*)version, "%d.%d", &major, &minor) == 2) {
+                        state_->info.apiVersion = static_cast<uint32_t>(major * 100 + minor);
+                    }
+                }
+            }
         }
         if (glGetIntegerv) {
             glGetIntegerv(GL_MAX_TEXTURE_SIZE, (GLint*)&state_->info.maxTextureSize);
@@ -1459,7 +1488,16 @@ public:
                           (GLint*)&state_->info.maxComputeWorkGroupSize);
         }
         state_->info.supportsAnisotropy = true;
-        state_->info.apiVersion = 450000;
+
+        if (state_ && state_->info.apiVersion) {
+            char name[64];
+            std::snprintf(name, sizeof(name), "OpenGL (%d.%d)",
+                          state_->info.apiVersion / 100,
+                          state_->info.apiVersion % 100);
+            backendName_ = name;
+        } else {
+            backendName_ = "OpenGL";
+        }
 
         initialized_ = true;
     }
@@ -1472,7 +1510,7 @@ public:
     }
 
     Backend backend() const noexcept override { return Backend::OpenGL; }
-    const char* backendName() const noexcept override { return "OpenGL (4.5)"; }
+    const char* backendName() const noexcept override { return backendName_.c_str(); }
     std::vector<AdapterPtr> enumerateAdapters() override {
         std::vector<AdapterPtr> adapters;
         adapters.push_back(std::make_shared<OpenGLAdapter>("OpenGL Adapter"));
@@ -1492,6 +1530,7 @@ public:
 private:
     InstanceDesc desc_{};
     bool initialized_ = false;
+    std::string backendName_ = "OpenGL";
 #if defined(_WIN32)
     HWND hWnd_ = nullptr;
     HDC hDC_ = nullptr;
@@ -1508,6 +1547,15 @@ Expected<InstancePtr> createOpenGLInstance(const InstanceDesc& desc) {
         return unexpected(Error::InitializationFailed);
     }
     return inst;
+}
+
+// OpenGL ES (EGL-based) instance. Desktop OpenGL and GLES use different GL
+// headers and function-pointer sets, so GLES is kept out of OpenGLBackend's
+// desktop-GL translation unit for now. This stub reserves the Backend::OpenGLES
+// API entry point; a full EGL/GLES implementation (Linux libEGL, Windows ANGLE
+// EGL, ...) can be added here when the target platform ships EGL headers/libs.
+Expected<InstancePtr> createOpenGLESInstance(const InstanceDesc&) {
+    return unexpected(Error::NotSupported);
 }
 
 }  // namespace aether_lumina_rhi::opengl
