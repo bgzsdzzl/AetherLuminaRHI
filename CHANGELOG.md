@@ -25,7 +25,7 @@
 ## [Unreleased]
 
 ### 新增
-- 无
+- Vulkan 增加 `InstanceDesc::vulkanApiVersion`（0 = 1.3）：支持 1.0 / 1.1 / 1.2 / 1.3。1.2+ 启用 buffer device address / 光追；1.1 走 `VK_KHR_buffer_device_address`；1.0 只用 core 特性。`test_render` 新增 1.0/1.1 设备 + 缓冲区测试（当前 574 checks）。
 
 ### 变更
 - 无

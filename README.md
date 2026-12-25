@@ -32,6 +32,8 @@
 
 **后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12` 或 `Backend::OpenGL`。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；OpenGL 需要 OpenGL 4.5 驱动。
 
+Vulkan 版本可用 `InstanceDesc::vulkanApiVersion` 指定（0 = 1.3，例如 `0x01000000` = 1.0、`0x01010000` = 1.1）。1.2+ 启用 buffer device address / 光追；1.1 使用 `VK_KHR_buffer_device_address`；1.0 只走 core 特性，不启用需要更高版本的扩展。
+
 ## 目录
 
 ```text
@@ -198,7 +200,7 @@ device->waitIdle();
 | 测试 | 检查点 | 失败 |
 |---|---|---|
 | `test_core` | 10551 | 0 |
-| `test_render` (D3D12 + Vulkan) | 570 | 0 |
+| `test_render` (D3D12 + Vulkan) | 574 | 0 |
 | 构建 | 0 error（警告按编译器/平台不同） | — |
 
 三端（MSVC / MinGW / WSL）构建 + `ctest` 均通过。

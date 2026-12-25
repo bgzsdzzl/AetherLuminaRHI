@@ -1586,9 +1586,40 @@ void testPipelineCache(const Fixture& f) {
     std::remove(cachePath);
 }
 
+void testVulkanLegacyVersions() {
+    // Core Vulkan 1.0/1.1 must still create a device and allocate memory
+    // without the 1.2+ buffer-device-address / ray-tracing paths.
+    const uint32_t versions[] = {0x01000000u, 0x01010000u};  // 1.0, 1.1
+    for (uint32_t version : versions) {
+        InstanceDesc desc{};
+        desc.preferredBackend = Backend::Vulkan;
+        desc.vulkanApiVersion = version;
+        auto instance = createInstance(desc);
+        if (!instance) {
+            CHECK(false);
+            continue;
+        }
+        InstancePtr inst = instance.value();
+        auto device = inst->createDevice({});
+        CHECK(device != nullptr);
+        if (device) {
+            BufferDesc bd{};
+            bd.size = 256;
+            bd.usage = BufferUsage::TransferDst | BufferUsage::TransferSrc;
+            bd.memory = MemoryUsage::CpuToGpu;
+            auto buffer = device->createBuffer(bd);
+            CHECK(buffer);
+            if (buffer) device->waitIdle();
+        }
+        device.reset();
+        inst.reset();
+    }
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     testShaderCompiler();
+    testVulkanLegacyVersions();
     for (Backend backend : {Backend::Vulkan, Backend::D3D12}) {
         Fixture fixture;
         if (!fixture.create(backend)) continue;

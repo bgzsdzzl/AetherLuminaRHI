@@ -33,6 +33,10 @@ struct InstanceDesc {
     const char* applicationName = "AetherLuminaRHI Application";
     uint32_t applicationVersion = 1;
     Backend preferredBackend = Backend::Vulkan;
+    // Vulkan-only: 0 = 1.3, otherwise a full version such as
+    // VK_MAKE_VERSION(1, 0, 0). Older versions enable the core path and skip
+    // features/extensions that require newer Vulkan versions.
+    uint32_t vulkanApiVersion = 0;
 };
 
 struct DeviceDesc {

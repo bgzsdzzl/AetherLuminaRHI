@@ -33,6 +33,7 @@ struct DeviceState {
     PFN_vkSetDebugUtilsObjectNameEXT setDebugUtilsObjectName = nullptr;
     bool bufferDeviceAddress = false;
     bool rayTracingEnabled = false;
+    uint32_t apiVersion = 0;
     std::string cachePath_;  // pipeline cache file (empty = disabled)
 
     ~DeviceState();
@@ -936,13 +937,14 @@ private:
 
 class VulkanInstance final : public IInstance, public std::enable_shared_from_this<VulkanInstance> {
 public:
-    explicit VulkanInstance(const InstanceDesc& desc) {
+    explicit VulkanInstance(const InstanceDesc& desc)
+        : apiVersion_(desc.vulkanApiVersion ? desc.vulkanApiVersion : vulkanVersion(1, 3, 0)) {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = desc.applicationName;
         app.applicationVersion = desc.applicationVersion;
         app.pEngineName = "AetherLuminaRHI";
         app.engineVersion = VK_MAKE_API_VERSION(0, RHI_VERSION_MAJOR, RHI_VERSION_MINOR, RHI_VERSION_PATCH);
-        app.apiVersion = vulkanVersion(1, 3, 0);
+        app.apiVersion = apiVersion_;
 
         uint32_t layerCount = 0;
         vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
@@ -1058,6 +1060,7 @@ private:
     bool initialized_ = false;
     bool validation_ = false;
     bool memoryBudgetEnabled_ = false;
+    uint32_t apiVersion_ = vulkanVersion(1, 3, 0);
 };
 
 // ---------------------------------------------------------------------------
@@ -1066,9 +1069,10 @@ private:
 class VulkanDevice final : public IDevice {
 public:
     VulkanDevice(std::shared_ptr<VulkanInstance> instance, std::shared_ptr<VulkanAdapter> adapter,
-                 const DeviceDesc& desc)
-        : instance_(std::move(instance)), adapter_(std::move(adapter)) {
+                 const DeviceDesc& desc, uint32_t apiVersion)
+        : instance_(std::move(instance)), adapter_(std::move(adapter)), apiVersion_(apiVersion) {
         state_ = std::make_shared<DeviceState>();
+        state_->apiVersion = apiVersion_;
         state_->instance = static_cast<VkInstance>(instance_->nativeHandle());
         state_->physical = static_cast<VkPhysicalDevice>(adapter_->nativeHandle());
         state_->uniformAlignment = desc.uniformBufferOffsetAlignment;
@@ -1117,26 +1121,47 @@ public:
             hasDeviceExtension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
             hasDeviceExtension(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME) &&
             hasDeviceExtension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        const bool api12 = apiVersion_ >= VK_MAKE_VERSION(1, 2, 0);
+        const bool api11 = apiVersion_ >= VK_MAKE_VERSION(1, 1, 0);
+        const bool bufferAddressExt =
+            hasDeviceExtension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
 
         VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceBufferDeviceAddressFeatures bufferAddressFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
         VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
         VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingFeatures{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
-        features.pNext = &v12;
-        if (rayTracingExtensions) {
-            v12.pNext = &accelerationFeatures;
-            accelerationFeatures.pNext = &rayTracingFeatures;
+
+        bool bufferDeviceAddress = false;
+        bool rayTracingSupported = false;
+        if (api12) {
+            features.pNext = &v12;
+            if (rayTracingExtensions) {
+                v12.pNext = &accelerationFeatures;
+                accelerationFeatures.pNext = &rayTracingFeatures;
+            }
+            vkGetPhysicalDeviceFeatures2(state_->physical, &features);
+            bufferDeviceAddress = v12.bufferDeviceAddress == VK_TRUE;
+            rayTracingSupported = rayTracingExtensions && bufferDeviceAddress &&
+                accelerationFeatures.accelerationStructure &&
+                rayTracingFeatures.rayTracingPipeline;
+            if (!rayTracingSupported) v12.pNext = nullptr;
+        } else if (api11 && bufferAddressExt) {
+            // Vulkan 1.1: buffer device address comes from the KHR extension.
+            features.pNext = &bufferAddressFeatures;
+            vkGetPhysicalDeviceFeatures2(state_->physical, &features);
+            bufferDeviceAddress = bufferAddressFeatures.bufferDeviceAddress == VK_TRUE;
+        } else {
+            features.pNext = nullptr;
+            vkGetPhysicalDeviceFeatures2(state_->physical, &features);
         }
-        vkGetPhysicalDeviceFeatures2(state_->physical, &features);
-        const bool rayTracingSupported = rayTracingExtensions && v12.bufferDeviceAddress &&
-            accelerationFeatures.accelerationStructure && rayTracingFeatures.rayTracingPipeline;
-        state_->bufferDeviceAddress = v12.bufferDeviceAddress == VK_TRUE;
-        if (!rayTracingSupported) v12.pNext = nullptr;
+        state_->bufferDeviceAddress = bufferDeviceAddress;
 
         std::vector<const char*> extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-        if (hasDeviceExtension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
+        if (bufferDeviceAddress && (api11 || api12))
             extensions.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
         if (rayTracingSupported) {
             extensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
@@ -2021,6 +2046,7 @@ private:
     std::shared_ptr<VulkanInstance> instance_;
     std::shared_ptr<VulkanAdapter> adapter_;
     DeviceStatePtr state_;
+    uint32_t apiVersion_ = 0;
     bool initialized_ = false;
     DeviceInfo info_{};
     Error lastError_ = Error::None;
@@ -2430,7 +2456,7 @@ DevicePtr VulkanInstance::createDevice(const DeviceDesc& desc) {
         chosen = std::static_pointer_cast<VulkanAdapter>(all.front());
     }
     if (!chosen) return nullptr;
-    auto device = std::make_shared<VulkanDevice>(shared_from_this(), chosen, desc);
+    auto device = std::make_shared<VulkanDevice>(shared_from_this(), chosen, desc, apiVersion_);
     return device->valid() ? device : nullptr;
 }
 
