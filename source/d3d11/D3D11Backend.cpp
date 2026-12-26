@@ -56,11 +56,15 @@ class D3D11Buffer final : public IBuffer {
 public:
     D3D11Buffer(const BufferDesc& desc, ComPtr<ID3D11Buffer> resource,
                 mem::SubAllocation placement, bool placed, uint64_t committedSize,
-                D3D11Memory* mem)
+                D3D11Memory* mem, std::shared_ptr<mem::ISubAllocator> allocator)
         : desc_(desc), resource_(std::move(resource)), placement_(placement),
-          placed_(placed), committedSize_(committedSize), mem_(mem) {}
+          placed_(placed), committedSize_(committedSize), mem_(mem),
+          allocator_(std::move(allocator)) {}
     ~D3D11Buffer() override {
         if (mapped_) { mapped_ = nullptr; }
+        if (placed_ && placement_.heap && allocator_) {
+            allocator_->free(placement_);
+        }
     }
     const BufferDesc& desc() const noexcept override { return desc_; }
     uint64_t size() const noexcept override { return desc_.size; }
@@ -80,6 +84,7 @@ public:
     ID3D11Buffer* resource() const noexcept { return resource_.Get(); }
     const mem::SubAllocation& placement() const noexcept { return placement_; }
     bool isPlaced() const noexcept { return placed_; }
+    bool isMapped() const noexcept { return mapped_ != nullptr; }
     void adopt(ComPtr<ID3D11Buffer> resource, mem::SubAllocation placement) {
         resource_ = std::move(resource);
         placement_ = placement;
@@ -92,6 +97,7 @@ private:
     bool placed_ = false;
     uint64_t committedSize_ = 0;
     D3D11Memory* mem_ = nullptr;
+    std::shared_ptr<mem::ISubAllocator> allocator_;
 };
 
 // ---- Texture ----
@@ -307,6 +313,7 @@ public:
         info_.maxTextureSize = 16384;
         info_.supportsTimestamps = false;
     }
+    ~D3D11Device() override = default;
     Expected<BufferPtr> createBuffer(const BufferDesc& desc) override {
         if (!desc.size) return unexpected(Error::InvalidArgument);
         D3D11Memory* m = mem_;
@@ -340,7 +347,7 @@ public:
             committed = desc.size;
             allocator_->track(mem::TrackedKind::General, committed);
         }
-        auto buf = std::make_shared<D3D11Buffer>(desc, resource, placement, placed, committed, m);
+        auto buf = std::make_shared<D3D11Buffer>(desc, resource, placement, placed, committed, m, allocator_);
         if (desc.initialData && resource) {
             if (desc.memory != MemoryUsage::GpuOnly) {
                 D3D11_MAPPED_SUBRESOURCE ms{};
@@ -350,6 +357,8 @@ public:
                 }
             }
         }
+        // Track buffer for defragmentation relocation.
+        buffers_.push_back(buf);
         return buf;
     }
     Expected<TexturePtr> createTexture(const TextureDesc& desc) override {
@@ -497,14 +506,50 @@ public:
     MemoryStats memoryStats() const noexcept override { return allocator_->stats(); }
     MemoryCapabilities memoryCapabilities() const noexcept override { return mem_->capabilities(); }
     Expected<DefragResult> defragment(const DefragDesc& desc) override {
-        // Simplified: plan moves, copy buffers, commit.
+        // planDefrag reserves target space and freezes sources.
         auto moves = allocator_->planDefrag(desc.maxMoves);
         if (moves.empty()) return DefragResult{};
-        // For each move, find the buffer whose placement == move.from and relocate.
-        // We don't track buffer list here; skip actual relocation for prototype.
+
+        uint32_t moved = 0;
+        for (auto& mv : moves) {
+            // Find the tracked buffer sitting at move.from.
+            D3D11Buffer* target = nullptr;
+            for (auto& wb : buffers_) {
+                auto b = wb.lock();
+                if (!b) continue;
+                if (!b->isPlaced()) continue;  // committed buffers cannot be relocated
+                if (b->placement().heap != mv.from.heap) continue;
+                if (b->placement().offset != mv.from.offset) continue;
+                target = b.get();
+                break;
+            }
+            if (!target) {
+                // No live buffer at this source: skip, leave reservation to be
+                // released by commit/abort.
+                continue;
+            }
+            // Skip mapped buffers (CPU may be reading/writing them).
+            if (target->isMapped()) continue;
+            ID3D11Buffer* dstParent = mem_->bufferForHeap(mv.to.heap);
+            ID3D11Buffer* srcParent = mem_->bufferForHeap(mv.from.heap);
+            if (!dstParent || !srcParent) continue;
+            D3D11_BOX box{};
+            box.left = (UINT)mv.from.offset;
+            box.right = (UINT)(mv.from.offset + mv.from.size);
+            box.top = 0; box.bottom = 1;
+            box.front = 0; box.back = 1;
+            ctx_->CopySubresourceRegion(dstParent, 0, (UINT)mv.to.offset, 0, 0,
+                                        srcParent, 0, &box);
+            // Repoint the buffer object at the new block/offset.
+            target->adopt(ComPtr<ID3D11Buffer>(dstParent), mv.to);
+            // AddRef so the target block stays alive for this buffer.
+            dstParent->AddRef();
+            ++moved;
+        }
+
         allocator_->commitDefrag(moves);
         DefragResult r{};
-        r.movedBuffers = (uint32_t)moves.size();
+        r.movedBuffers = moved;
         return r;
     }
     Error lastError() const noexcept override { return Error::None; }
@@ -522,6 +567,8 @@ private:
     std::shared_ptr<mem::ISubAllocator> allocator_;
     DeviceInfo info_{};
     std::shared_ptr<IQueue> queue_;
+    // Tracked sub-allocated buffers for defragmentation relocation.
+    std::vector<std::weak_ptr<D3D11Buffer>> buffers_;
 };
 
 class D3D11Queue final : public IQueue {

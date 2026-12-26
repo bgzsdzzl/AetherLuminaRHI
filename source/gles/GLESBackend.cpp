@@ -45,6 +45,11 @@ using namespace aether_lumina_rhi;
 namespace aether_lumina_rhi::gles {
 namespace {
 
+// Forward declaration: DeviceState is defined later (after shader/buffer/texture
+// classes that reference it via DeviceStatePtr).
+struct DeviceState;
+using DeviceStatePtr = std::shared_ptr<DeviceState>;
+
 // ===========================================================================
 // Minimal GL type definitions (header-free; we never include GL/glext.h)
 // ===========================================================================
@@ -316,6 +321,21 @@ typedef void     (*GLESProcUniform2f)(GLint, GLfloat, GLfloat);
 typedef void     (*GLESProcUniform3f)(GLint, GLfloat, GLfloat, GLfloat);
 typedef void     (*GLESProcUniform4f)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
 typedef void     (*GLESProcUniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat*);
+
+// ===========================================================================
+// Device state (defined before buffer/texture classes that reference it)
+// ===========================================================================
+struct DeviceState {
+    bool initialized = false;
+    DeviceInfo info{};
+    EGLDisplay eglDisplay = EGL_NO_DISPLAY;
+    EGLContext eglContext = EGL_NO_CONTEXT;
+    EGLSurface eglSurface = EGL_NO_SURFACE;
+    std::unique_ptr<opengl::OpenGLMemory> backendMemory = std::make_unique<opengl::OpenGLMemory>();
+    std::shared_ptr<mem::ISubAllocator> allocator;
+};
+
+using DeviceStatePtr = std::shared_ptr<DeviceState>;
 
 // EGL library handle (runtime loaded, never linked)
 static void* g_eglLib = nullptr;
@@ -705,11 +725,16 @@ private:
 // ===========================================================================
 class GLESBuffer final : public IBuffer {
 public:
-    GLESBuffer(const BufferDesc& desc, GLuint buffer)
-        : desc_(desc), buffer_(buffer) {}
+    GLESBuffer(const BufferDesc& desc, GLuint buffer,
+               DeviceStatePtr state, mem::SubAllocation placement)
+        : desc_(desc), buffer_(buffer), state_(std::move(state)),
+          placement_(std::move(placement)) {}
     ~GLESBuffer() override {
         if (mapped_) gles_UnmapBuffer(GL_ARRAY_BUFFER);
         if (buffer_) gles_DeleteBuffers(1, &buffer_);
+        if (state_ && placement_.heap && state_->allocator) {
+            state_->allocator->free(placement_);
+        }
     }
     const BufferDesc& desc() const noexcept override { return desc_; }
     uint64_t size() const noexcept override { return desc_.size; }
@@ -737,6 +762,8 @@ private:
     BufferDesc desc_{};
     GLuint buffer_ = 0;
     void* mapped_ = nullptr;
+    DeviceStatePtr state_;
+    mem::SubAllocation placement_;
 };
 
 // ===========================================================================
@@ -1054,35 +1081,31 @@ private:
 };
 
 // ===========================================================================
-// Device state
-// ===========================================================================
-struct DeviceState {
-    bool initialized = false;
-    DeviceInfo info{};
-    EGLDisplay eglDisplay = EGL_NO_DISPLAY;
-    EGLContext eglContext = EGL_NO_CONTEXT;
-    EGLSurface eglSurface = EGL_NO_SURFACE;
-    std::unique_ptr<opengl::OpenGLMemory> backendMemory = std::make_unique<opengl::OpenGLMemory>();
-};
-
-using DeviceStatePtr = std::shared_ptr<DeviceState>;
-
-// ===========================================================================
 // Device
 // ===========================================================================
 class GLESDevice final : public IDevice {
 public:
     explicit GLESDevice(DeviceStatePtr state) : state_(std::move(state)) {
-        allocator_ = mem::makeSubAllocator(state_->backendMemory->platformHeap(), DeviceDesc{}.allocator);
+        state_->allocator = mem::makeSubAllocator(state_->backendMemory->platformHeap(),
+                                                  DeviceDesc{}.allocator);
         queue_ = std::make_shared<GLESQueue>(QueueType::Graphics);
     }
     ~GLESDevice() override = default;
 
     Expected<BufferPtr> createBuffer(const BufferDesc& desc) override {
         if (!desc.size) return unexpected(Error::InvalidArgument);
+        uint32_t type = desc.memory == MemoryUsage::CpuToGpu ? 1
+                         : desc.memory == MemoryUsage::GpuToCpu ? 2 : 0;
+        mem::SubAllocation placement =
+            state_->allocator->allocateDedicated(type, desc.size, 256);
+        if (!placement.heap) placement = {};
+
         GLuint buffer = 0;
         gles_GenBuffers(1, &buffer);
-        if (!buffer) return unexpected(Error::OutOfMemory);
+        if (!buffer) {
+            if (placement.heap) state_->allocator->free(placement);
+            return unexpected(Error::OutOfMemory);
+        }
         gles_BindBuffer(GL_ARRAY_BUFFER, buffer);
         GLenum usage = 0;
         if (desc.usage.has(BufferUsage::Storage) || desc.usage.has(BufferUsage::Uniform) ||
@@ -1091,7 +1114,7 @@ public:
             usage = GL_DYNAMIC_STORAGE_BIT;
         }
         gles_BufferData(GL_ARRAY_BUFFER, (GLsizeiptr)desc.size, desc.initialData, usage);
-        auto buf = std::make_shared<GLESBuffer>(desc, buffer);
+        auto buf = std::make_shared<GLESBuffer>(desc, buffer, state_, std::move(placement));
         buffers_.push_back(buf);
         return buf;
     }
@@ -1287,7 +1310,9 @@ public:
 
     IQueue* getQueue(QueueType) noexcept override { return queue_.get(); }
     const DeviceInfo& info() const noexcept override { return state_->info; }
-    MemoryStats memoryStats() const noexcept override { return allocator_->stats(); }
+    MemoryStats memoryStats() const noexcept override {
+        return state_->allocator ? state_->allocator->stats() : MemoryStats{};
+    }
     MemoryCapabilities memoryCapabilities() const noexcept override {
         return state_->backendMemory->capabilities();
     }
@@ -1300,7 +1325,6 @@ public:
 
 private:
     DeviceStatePtr state_;
-    std::shared_ptr<mem::ISubAllocator> allocator_;
     std::shared_ptr<GLESQueue> queue_;
     std::vector<BufferPtr> buffers_;
     std::vector<TexturePtr> textures_;

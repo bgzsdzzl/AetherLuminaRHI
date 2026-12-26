@@ -36,8 +36,11 @@ extern "C" void (*glXGetProcAddressARB(const unsigned char* procName))(void);
 #include <aether_lumina_rhi/Core.h>
 #include <aether_lumina_rhi/HighLevel.h>
 #include <aether_lumina_rhi/ALSL.h>
+#include <aether_lumina_rhi/Memory.h>
 
 #include "OpenGLMemory.h"
+#include "memory/MemoryAllocator.h"
+#include "memory/MemoryTypes.h"
 
 using namespace aether_lumina_rhi;
 
@@ -420,6 +423,7 @@ struct DeviceState {
     uint32_t maxUniformBlockSize = 16 * 1024;
     uint32_t maxStorageBlockSize = 128 * 1024;
     std::unique_ptr<OpenGLMemory> backendMemory = std::make_unique<OpenGLMemory>();
+    std::shared_ptr<mem::ISubAllocator> allocator;
 };
 
 using DeviceStatePtr = std::shared_ptr<DeviceState>;
@@ -473,11 +477,16 @@ private:
 
 class OpenGLBuffer final : public IBuffer {
 public:
-    OpenGLBuffer(DeviceStatePtr state, const BufferDesc& desc, GLuint buffer)
-        : state_(std::move(state)), desc_(desc), buffer_(buffer) {}
+    OpenGLBuffer(DeviceStatePtr state, const BufferDesc& desc, GLuint buffer,
+                 mem::SubAllocation placement)
+        : state_(std::move(state)), desc_(desc), buffer_(buffer),
+          placement_(std::move(placement)) {}
     ~OpenGLBuffer() override {
         if (mapped_) gl_UnmapNamedBuffer(buffer_);
         if (buffer_ && state_) gl_DeleteBuffers(1, &buffer_);
+        if (state_ && placement_.heap) {
+            state_->allocator->free(placement_);
+        }
     }
     const BufferDesc& desc() const noexcept override { return desc_; }
     uint64_t size() const noexcept override { return desc_.size; }
@@ -509,6 +518,7 @@ private:
     BufferDesc desc_{};
     GLuint buffer_ = 0;
     void* mapped_ = nullptr;
+    mem::SubAllocation placement_;
 };
 
 // ===========================================================================
@@ -967,14 +977,35 @@ public:
 
 class OpenGLDevice final : public IDevice {
 public:
-    OpenGLDevice(DeviceStatePtr state) : state_(std::move(state)) {}
+    OpenGLDevice(DeviceStatePtr state) : state_(std::move(state)) {
+        state_->allocator = mem::makeSubAllocator(state_->backendMemory->platformHeap(),
+                                                  DeviceDesc{}.allocator);
+    }
     ~OpenGLDevice() override = default;
 
     Expected<BufferPtr> createBuffer(const BufferDesc& desc) override {
         clearLastError();
+        if (!desc.size) {
+            fail(Error::InvalidArgument, "createBuffer", "zero size");
+            return unexpected(Error::InvalidArgument);
+        }
+        uint32_t type = desc.memory == MemoryUsage::CpuToGpu ? 1
+                         : desc.memory == MemoryUsage::GpuToCpu ? 2 : 0;
+        // Allocate through the unified sub-allocator (dedicated path, since
+        // each OpenGL buffer is a standalone GL object). The placement is a
+        // bookkeeping record for allocation statistics.
+        mem::SubAllocation placement =
+            state_->allocator->allocateDedicated(type, desc.size, 256);
+        if (!placement.heap) {
+            // Allocator cannot serve this request; fall back to a raw GL
+            // buffer with no placement tracking.
+            placement = {};
+        }
+
         GLuint buffer = 0;
         gl_CreateBuffers(1, &buffer);
         if (!buffer) {
+            if (placement.heap) state_->allocator->free(placement);
             fail(Error::OutOfMemory, "createBuffer", "glCreateBuffers failed");
             return unexpected(Error::OutOfMemory);
         }
@@ -985,7 +1016,8 @@ public:
             flags |= GL_DYNAMIC_STORAGE_BIT;
         gl_NamedBufferStorage(buffer, (GLsizeiptr)desc.size, desc.initialData,
                               flags);
-        return std::make_shared<OpenGLBuffer>(state_, desc, buffer);
+        return std::make_shared<OpenGLBuffer>(state_, desc, buffer,
+                                              std::move(placement));
     }
 
     Expected<TexturePtr> createTexture(const TextureDesc& desc) override {
@@ -1293,9 +1325,16 @@ public:
         return queues_.at(type).get();
     }
     const DeviceInfo& info() const noexcept override { return state_->info; }
-    MemoryStats memoryStats() const noexcept override { return {}; }
+    MemoryStats memoryStats() const noexcept override {
+        return state_->allocator ? state_->allocator->stats() : MemoryStats{};
+    }
     MemoryCapabilities memoryCapabilities() const noexcept override {
         return state_->backendMemory ? state_->backendMemory->capabilities() : MemoryCapabilities{};
+    }
+    // OpenGL resources are driver-managed and cannot be relocated; defrag is
+    // a no-op that still reports stats through the unified allocator.
+    Expected<DefragResult> defragment(const DefragDesc&) override {
+        return DefragResult{};
     }
 
     Error lastError() const noexcept override { return lastError_; }
