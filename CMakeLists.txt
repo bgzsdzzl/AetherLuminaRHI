@@ -77,6 +77,7 @@ if(WIN32)
 endif()
 if(WIN32 OR UNIX)
     list(APPEND RHI_SOURCES source/opengl/OpenGLBackend.cpp source/opengl/OpenGLMemory.cpp)
+    list(APPEND RHI_SOURCES source/gles/GLESBackend.cpp)
 endif()
 
 if(RHI_SHARED)

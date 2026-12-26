@@ -22,7 +22,7 @@ Expected<InstancePtr> createInstance(const InstanceDesc& desc) {
 #endif
         case Backend::OpenGLES:
 #if defined(_WIN32) || defined(__linux__)
-            return opengl::createOpenGLESInstance(desc);
+            return gles::createGLESInstance(desc);
 #else
             return unexpected(Error::NotSupported);
 #endif

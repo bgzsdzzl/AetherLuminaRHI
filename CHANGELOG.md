@@ -28,7 +28,7 @@
 - **D3D11 后端（0.4 原型，Windows MSVC 仅）**：`source/d3d11/D3D11Backend.cpp` + `D3D11Memory.h/.cpp`，通过统一内存管理（`D3D11Memory` facade + 可插拔子分配器）实现 buffer 子分配（parent + offset）、纹理专用块、着色器编译（HLSL → DXBC  via `D3DCompile`，ALSL → HLSL）、图形/计算管线、bind group/布局、命令缓冲区（即时上下文）、拷贝（buffer→buffer）、核心 draw/dispatch/indirect、`pipelineBarrier` 为 no-op（隐式同步）、push constants（专用 CB @ register 0）、fence/semaphore（CPU 侧）、query pool（NotSupported）、swapchain（NotSupported）、光追/加速结构/SBT/描述符数组（NotSupported）。`Backend` 枚举追加 `D3D11`（增量式，不改动现有 API）；`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；MinGW 不编译 D3D11（缺 `d3d11.h`/`d3dcompiler.h` 与导入库）。
 - Vulkan 增加 `InstanceDesc::vulkanApiVersion`（0 = 1.3）：支持 1.0 / 1.1 / 1.2 / 1.3。1.2+ 启用 buffer device address / 光追；1.1 走 `VK_KHR_buffer_device_address`；1.0 只用 core 特性。`test_render` 新增 1.0/1.1 设备 + 缓冲区测试（当前 574 checks）。
 - **OpenGL 版本选择**：`InstanceDesc` 新增 `openglApiVersion`（编码 `major*100+minor`，0 = 默认 4.5），`OpenGLInstance` 据此请求 3.3/4.0/4.1/4.3/4.5/4.6 core context，驱动返回最接近可用版本并回退，实际版本经 `glGetString(GL_VERSION)` 解析后填入 `DeviceInfo::apiVersion`。`backendName()` 报告实际版本。
-- **OpenGL ES**：`Backend` 枚举追加 `OpenGLES`（增量式），`Factory.cpp` / `Backends.h` 接入 `createOpenGLESInstance`（当前返回 `NotSupported`，等待平台 EGL/ANGLE + GLES 头文件支持后实现）。
+- **OpenGL ES**：新增独立后端 `source/gles/GLESBackend.cpp`（`Backend::OpenGLES`，增量式，不改动现有 API），`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入。EGL 和 GLES 函数在运行时通过系统 EGL 库（Linux `libEGL.so.1`，Windows `libEGL.dll` / ANGLE）`dlopen`/`LoadLibrary` 查找，**库本身不 link 新依赖**；系统无 EGL 时 `createInstance(Backend::OpenGLES)` 返回 `Error::NotSupported`。实现了 GLES 3.x 的 buffer/texture/texture view/sampler/shader（ALSL→GLSL，驱动编译）/图形与计算管线/命令缓冲区（即时上下文）/draw/dispatch/indirect/拷贝/查询池/fence/semaphore；swapchain/光追/描述符数组返回 `NotSupported`。
 
 ### 变更
 - 无
@@ -42,6 +42,7 @@
 ### 验证
 - MSVC（Windows SDK 10.0.22621.0）：D3D11 后端编译 0 error；`ctest` 2/2 通过（`test_core`、`test_render` 均 0 failure；D3D11 已编译进库，`test_render` 尚未加入 D3D11 分支，GPU 端三角/计算/内存/defrag 测试待接入）。
 - OpenGL 版本选择：MSVC 编译 0 error（GPU context 创建需显示器环境，ctest 为纯单元测试不覆盖）。
+- OpenGL ES：MSVC 编译 0 error；无系统 EGL 库时 `createInstance(Backend::OpenGLES)` 返回 `Error::NotSupported`，库不 link 新依赖。
 
 ---
 
@@ -52,9 +53,9 @@
 - **分配器 stress 测试**：`test_core` 三策略 × 2 万随机操作（alloc/free/defrag 会话混合）+ 账本-平台一致性断言，逼出并修复 Buddy 的三处 use-after-erase（free/commit/plan rollback 中 erase 后读 `u.order`）、allocate 返回 chunk 粒度（应返回请求大小）与空块判定依赖簿记状态三处缺陷。
 - **分配器 benchmark**：`bench_memory`（手动运行，不进 ctest）——FreeList/Buddy/Linear 的 alloc/free/churn/defrag 吞吐与回收量化。
 - **D3D12 Tier-2 placed 纹理**：非附着、非 MSAA 纹理经 `GetResourceAllocationInfo` 精确取尺寸/对齐后走 placed 分配器（Tier 1 / RT/DS / MSAA 仍 committed），分配失败自动回退 committed。
-- **D3D12 纹理迁移**：`defragment` 扩展到 placed 纹理（保守子集：tracker 状态为 COMMON 才搬），`CopyResource` + 显式 COMMON→COPY_SOURCE / COPY_DEST→COMMON 屏障，迁移后 tracker 置 COMMON；Vulkan 侧纹理无 layout 跟踪，本轮诚实跳过（计入 skipped）。
+- **D3D12 纹理迁移**：`defragment` 扩展到 placed 纹理（保守子集：tracker 状态为 COMMON 才搬），`CopyResource` + 显式 COMMON→COPY_SOURCE / COPY_DEST→COMMON 屏障，迁移后 tracker 置 COMMON；Vulkan 侧纹理无 layout 跟踪，本轮跳过（计入 skipped）。
 - **Linear ring 策略**（`AllocatorStrategy::Linear`）：每块 bump-pointer O(1) 分配，块清空自动 rewind 复用（超出保留数才释放），为 RenderGraph 帧内 transient 高频 churn 设计；线性布局无碎片，无需 defrag。
-- **预算感知分配**：`AllocatorDesc::enforceBudget`（默认开），专用分配/新块创建前经 `IPlatformHeap::budget()` 检查驱动段用量，超预算直接拒绝（返回 OOM 而非驱动崩溃）；预算后端不可报告时自动退化为不限制。
+- **预算感知分配**：`AllocatorDesc::enforceBudget`（默认开），专用分配/新块创建前经 `IPlatformHeap::budget()` 检查驱动段用量，超预算直接拒绝（返回 OOM 而非驱动崩溃）；预算后端不可报告时自动退化。
 - **per-heap 统计**：`MemoryStats` 新增 `heaps[8]` / `heapStatsCount`（`MemoryHeapStats`：按内存类型的 allocated/used/blockCount），三策略统一聚合（子分配块 + 专用账本）。
 - **碎片整理 pass**：`ISubAllocator` 三段式迁移会话（`planDefrag` 预留目标位并冻结源 / `commitDefrag` 释放旧空间并回收腾空块 / `abortDefrag` 回滚），FreeList 与 Buddy 双策略实现（used 账本 + 块腾空策略 + 会话内目标块隔离，杜绝"目标块被同会话回收"）；`IDevice::defragment(DefragDesc) -> DefragResult`（默认 `NotSupported`），Vulkan 路径 = 重建 `VkBuffer` + 重绑 + `vkCmdCopyBuffer`，D3D12 路径 = `CreatePlacedResource` + `CopyBufferRegion`，执行前 GPU waitIdle，迁移内容逐字节保持；mapped buffer 自动跳过。
 - **纯 CPU 内存单测**：`test_core` 用 mock `IPlatformHeap` 验证 FreeList/Buddy 的 plan/abort/commit、块回收与账本一致性（无 GPU 依赖）。
@@ -77,9 +78,9 @@
 ### 验证
 - MinGW g++（Windows）构建通过（-Wall -Wextra -Wpedantic）；ctest 2/2 通过。
 - `test_core` 纯 CPU **123 checks**（双策略 defrag 会话 + Linear churn 复用 + 预算拒绝 + per-heap 聚合）；`test_render` 真机（AMD Radeon）Vulkan + D3D12 双后端 **560 checks / 0 failures**。
-- 碎片整理真机输出：buffer `moved=32 reclaimed=67108864 blocks=1`（双后端一致）；纹理迁移 D3D12 `textures=1 reclaimed=1048576`（Buddy 1MB 块腾空），Vulkan 诚实跳过，迁移后内容 memcmp 逐字节一致。
+- 碎片整理真机输出：buffer `moved=32 reclaimed=67108864 blocks=1`（双后端一致）；纹理迁移 D3D12 `textures=1 reclaimed=1048576`（Buddy 1MB 块腾空），Vulkan 跳过，迁移后内容 memcmp 逐字节一致。
 - 碎片整理真机输出（双后端一致）：`moved=32 skipped=0 reclaimed=67108864 blocks=1`——32 个 buffer 迁移，回收整 64MB 块，memcmp 数据逐字节一致。
-- 能力问卷真机输出：Vulkan `heaps=3 types=16`（本机驱动无 VK_EXT_memory_budget，诚实上报 unavailable）；D3D12 `budget=1 (IDXGIAdapter3) heaps=2 types=0`。
+- 能力问卷真机输出：Vulkan `heaps=3 types=16`（本机驱动无 VK_EXT_memory_budget，上报 unavailable）；D3D12 `budget=1 (IDXGIAdapter3) heaps=2 types=0`。
 
 ---
 

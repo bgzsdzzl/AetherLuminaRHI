@@ -19,6 +19,7 @@
 // clash with project enumerators; declare the one GLX entry point used here
 // directly (it is exported by libGL, not libOpenGL).
 extern "C" void (*glXGetProcAddressARB(const unsigned char* procName))(void);
+#include <dlfcn.h>
 #endif
 
 #include <algorithm>
@@ -234,6 +235,7 @@ static bool loadGLProcs() noexcept {
 #undef RHI_OGL_LOAD
     return true;
 }
+
 
 #if defined(_WIN32)
 static bool loadWglProcs(HDC hDC) noexcept {
@@ -1549,13 +1551,5 @@ Expected<InstancePtr> createOpenGLInstance(const InstanceDesc& desc) {
     return inst;
 }
 
-// OpenGL ES (EGL-based) instance. Desktop OpenGL and GLES use different GL
-// headers and function-pointer sets, so GLES is kept out of OpenGLBackend's
-// desktop-GL translation unit for now. This stub reserves the Backend::OpenGLES
-// API entry point; a full EGL/GLES implementation (Linux libEGL, Windows ANGLE
-// EGL, ...) can be added here when the target platform ships EGL headers/libs.
-Expected<InstancePtr> createOpenGLESInstance(const InstanceDesc&) {
-    return unexpected(Error::NotSupported);
-}
 
 }  // namespace aether_lumina_rhi::opengl
