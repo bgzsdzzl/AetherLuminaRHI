@@ -32,7 +32,7 @@
 | 着色器 | `ShaderDesc` 统一源码/字节码 + `ShaderLanguage`；D3D12 用 dxc 把 HLSL/ALS 编译为 DXIL；OpenGL 用驱动编译器把 GLSL/ALS 编译为 program；Vulkan 用 glslang/dxc 把 GLSL/HLSL 编译为 SPIR-V；Shader 反射；运行时编译 + HotShader 热重载 |
 | 平台 | Windows（Win32 + D3D12 12.1 + OpenGL WGL）、Linux 原生 + WSL（X11/Xlib + Vulkan + OpenGL GLX） |
 
-**后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12`、`Backend::OpenGL`、`Backend::D3D11`（仅 Windows MSVC）或 `Backend::OpenGLES`（API 预留，EGL 平台）。OpenGL 支持通过 `InstanceDesc::openglApiVersion`（编码 `major*100+minor`，0 = 默认）请求 3.3/4.0/4.1/4.3/4.5/4.6 等版本，驱动返回最接近的可用上下文，实际版本在 `DeviceInfo::apiVersion` 中报告。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；D3D11 为 0.4 原型，仅 MSVC（MinGW 缺 `d3d11.h`/`d3dcompiler.h` 与导入库），链接 `d3d11 d3dcompiler`；OpenGL 需要 OpenGL 4.5+ 驱动；OpenGL ES 是独立后端（`source/gles/`），EGL/GLES 函数在运行时通过系统 EGL 库（Linux `libEGL.so.1`，Windows `libEGL.dll` / ANGLE）`dlopen`/`LoadLibrary` 查找，**库本身不 link 新依赖**，系统无 EGL 时 `createInstance(Backend::OpenGLES)` 返回 `NotSupported`。
+**后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12`、`Backend::OpenGL`、`Backend::D3D11`（仅 Windows MSVC）或 `Backend::OpenGLES`（Linux / Android）。OpenGL 支持通过 `InstanceDesc::openglApiVersion`（编码 `major*100+minor`，0 = 默认）请求 3.3/4.0/4.1/4.3/4.5/4.6 等版本，驱动返回最接近的可用上下文，实际版本在 `DeviceInfo::apiVersion` 中报告。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；D3D11 为 0.4 原型，仅 MSVC（MinGW 缺 `d3d11.h`/`d3dcompiler.h` 与导入库），链接 `d3d11 d3dcompiler`；OpenGL 需要 OpenGL 4.5+ 驱动；OpenGL ES 是独立后端（`source/gles/`），EGL/GLES 函数在运行时通过系统 EGL 库（Linux `libEGL.so.1`，Android 系统 libEGL）`dlopen` 查找，**库本身不 link 新依赖**，系统无 EGL 时 `createInstance(Backend::OpenGLES)` 返回 `NotSupported`。Windows 不提供 GLES（无系统 EGL）。
 
 Vulkan 版本可用 `InstanceDesc::vulkanApiVersion` 指定（0 = 1.3，例如 `0x01000000` = 1.0、`0x01010000` = 1.1）。1.2+ 启用 buffer device address / 光追；1.1 使用 `VK_KHR_buffer_device_address`；1.0 只走 core 特性，不启用需要更高版本的扩展。
 
@@ -91,6 +91,38 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
+
+### Android（OpenGL ES，需 Android NDK）
+
+在拥有 Android NDK 的 Linux / macOS / Windows 主机上交叉编译，生成 APK：
+
+```bash
+# 1. Build the RHI shared library for Android (arm64-v8a example)
+export ANDROID_NDK=/path/to/android-ndk
+cmake -S . -B build/android \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/Toolchain-android.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DRHI_BUILD_TESTS=OFF -DRHI_BUILD_EXAMPLES=OFF
+cmake --build build/android -j$(nproc)
+
+# 2. Build the example app (links the prebuilt RHI .so)
+cmake -S android/app/src/main/cpp -B android/app/src/main/cpp/build \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 \
+  -DRHI_LIBRARY=$(pwd)/build/android/libaether_lumina_rhi.so \
+  -DRHI_INCLUDE=$(pwd)/include \
+  -DRHI_SOURCE=$(pwd)/source \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build android/app/src/main/cpp/build -j$(nproc)
+
+# 3. Package APK via Gradle (requires gradle + Android SDK)
+cd android
+./gradlew assembleDebug
+# -> android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+GLES 后端在运行时通过 `dlopen("libEGL.so.1")` 查找系统 EGL，库本身不 link `libEGL`/`libGLESv2`，因此不需要在 CMake 中追加新库依赖。
 
 ### CMake Presets
 
@@ -152,7 +184,8 @@ withSimpleRenderPass(cmd, pass.get(), framebuffer.get(), area, clearColors,
 - **Ubuntu**：g++ + Vulkan + OpenGL（GLX）
 - **Windows (MinGW)**：g++ + Vulkan + D3D12 + OpenGL（WGL）
 - **Windows (MSVC)**：cl + Vulkan + D3D12 + D3D11（原型）
-- OpenGL ES：当前 API 预留，EGL 实现依赖平台 libEGL/ANGLE，CI 不强制
+- OpenGL ES：Linux `libEGL.so.1` / Android 系统 libEGL，运行时 `dlopen`，库不 link 新依赖。Windows 不提供 GLES。CI 不强制（需平台 EGL）。
+- Android：用 `cmake/Toolchain-android.cmake` + Android NDK 交叉编译，见 `android/` 目录。
 
 每次 push / pull request 自动执行 `cmake 配置 → 构建 → ctest`，`test_core` 与 `test_render` 必须 0 failure。发版通过 push tag `vX.Y.Z` 触发（CI 自动创建 Release，不直接调用 Releases API）。
 

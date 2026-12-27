@@ -130,7 +130,7 @@ endif()
 
 if(WIN32)
     target_link_libraries(aether_lumina_rhi PUBLIC user32 d3d11 d3dcompiler d3d12 dxgi dxguid opengl32)
-elseif(UNIX AND NOT APPLE)
+elseif(UNIX AND NOT APPLE AND NOT ANDROID)
     find_package(X11 REQUIRED)
     find_package(OpenGL REQUIRED)
     # OpenGL::GL resolves to libOpenGL on GLVND systems, but
@@ -139,6 +139,8 @@ elseif(UNIX AND NOT APPLE)
     find_library(RHI_GL_LIBRARY NAMES GL REQUIRED)
     target_link_libraries(aether_lumina_rhi PUBLIC X11::X11 OpenGL::GL ${RHI_GL_LIBRARY})
 endif()
+# On Android the GLES backend loads libEGL/libGLESv2 at runtime via dlopen;
+# nothing link-time is needed for OpenGL ES here.
 
 set_target_properties(aether_lumina_rhi PROPERTIES OUTPUT_NAME aether_lumina_rhi)
 

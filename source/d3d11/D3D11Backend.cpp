@@ -309,7 +309,13 @@ public:
     D3D11Device(ComPtr<ID3D11Device> device, ComPtr<ID3D11DeviceContext> ctx,
                 D3D11Memory* mem, IAdapter* adapter)
         : device_(std::move(device)), ctx_(std::move(ctx)), mem_(mem), adapter_(adapter) {
-        allocator_ = mem::makeSubAllocator(mem_->platformHeap(), DeviceDesc{}.allocator);
+        // D3D11 constant buffers are limited to 64KB and SetConstantBuffers
+        // takes no offset, so uniform buffers use dedicated allocations.
+        // Use modest block sizes so multiple sub-allocated blocks can coexist
+        // within limited video memory.
+        AllocatorDesc allocDesc = DeviceDesc{}.allocator;
+        allocDesc.blockSize = 4u << 20;  // 4MB sub-allocated blocks
+        allocator_ = mem::makeSubAllocator(mem_->platformHeap(), allocDesc);
         info_.maxTextureSize = 16384;
         info_.supportsTimestamps = false;
     }
@@ -339,11 +345,18 @@ public:
             D3D11_BUFFER_DESC bd{};
             bd.ByteWidth = (UINT)desc.size;
             bd.Usage = type == 1 ? D3D11_USAGE_DYNAMIC : type == 2 ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT;
-            bd.BindFlags = (UINT)D3D11_BIND_VERTEX_BUFFER | (UINT)D3D11_BIND_INDEX_BUFFER | (UINT)D3D11_BIND_CONSTANT_BUFFER |
-                           (UINT)D3D11_BIND_SHADER_RESOURCE | (UINT)D3D11_BIND_UNORDERED_ACCESS;
+            // STAGING (readback) resources may not carry any bind flags in D3D11.
+            UINT bindFlags = 0;
+            if (desc.usage.has(BufferUsage::Vertex)) bindFlags |= (UINT)D3D11_BIND_VERTEX_BUFFER;
+            if (desc.usage.has(BufferUsage::Index)) bindFlags |= (UINT)D3D11_BIND_INDEX_BUFFER;
+            if (desc.usage.has(BufferUsage::Uniform)) bindFlags |= (UINT)D3D11_BIND_CONSTANT_BUFFER;
+            if (desc.usage.has(BufferUsage::Storage))
+                bindFlags |= (UINT)D3D11_BIND_SHADER_RESOURCE | (UINT)D3D11_BIND_UNORDERED_ACCESS;
+            bd.BindFlags = bindFlags;
             bd.CPUAccessFlags = type == 1 ? D3D11_CPU_ACCESS_WRITE : type == 2 ? D3D11_CPU_ACCESS_READ : 0;
-            bd.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
-            if (FAILED(device_->CreateBuffer(&bd, nullptr, &resource))) return unexpected(Error::OutOfMemory);
+            bd.MiscFlags = (UINT)0;
+            HRESULT hr = device_->CreateBuffer(&bd, nullptr, &resource);
+            if (FAILED(hr)) return unexpected(Error::OutOfMemory);
             committed = desc.size;
             allocator_->track(mem::TrackedKind::General, committed);
         }
@@ -417,7 +430,10 @@ public:
             sd.language = ShaderLanguage::HLSL;
             return std::make_shared<D3D11Shader>(sd, blob);
         }
-        if (!desc.code || !desc.codeSize) return unexpected(Error::InvalidArgument);
+        if (!desc.code || !desc.codeSize) {
+            fail(Error::InvalidArgument, "createShader", "empty shader bytecode or source");
+            return unexpected(Error::InvalidArgument);
+        }
         // DXBC blob from provided code
         ComPtr<ID3DBlob> blob;
         D3DCreateBlob(desc.codeSize, &blob);
@@ -552,13 +568,17 @@ public:
         r.movedBuffers = moved;
         return r;
     }
-    Error lastError() const noexcept override { return Error::None; }
-    const char* lastErrorDetail() const noexcept override { return nullptr; }
-    void clearLastError() noexcept override {}
+    Error lastError() const noexcept override { return lastError_; }
+    const char* lastErrorDetail() const noexcept override { return lastErrorDetail_.c_str(); }
+    void clearLastError() noexcept override { lastError_ = Error::None; lastErrorDetail_.clear(); }
     void waitIdle() noexcept override { ctx_->Flush(); }
     void* nativeHandle() const noexcept override { return device_.Get(); }
 
     void setQueue(std::shared_ptr<IQueue> q) { queue_ = q; }
+    void fail(Error code, const char* function, const char* detail) noexcept {
+        lastError_ = code;
+        lastErrorDetail_ = std::string(function) + ": " + detail;
+    }
 private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
@@ -569,6 +589,8 @@ private:
     std::shared_ptr<IQueue> queue_;
     // Tracked sub-allocated buffers for defragmentation relocation.
     std::vector<std::weak_ptr<D3D11Buffer>> buffers_;
+    Error lastError_ = Error::None;
+    std::string lastErrorDetail_;
 };
 
 class D3D11Queue final : public IQueue {

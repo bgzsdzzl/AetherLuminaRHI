@@ -37,21 +37,21 @@ void* D3D11Memory::createHeap(uint64_t size, uint32_t type) {
                     : type == 2 ? D3D11_USAGE_STAGING
                                 : D3D11_USAGE_DEFAULT;
     // A block is a generic pool: it has to serve every usage a sub-allocation
-    // may need (vertex/index/constant/SRV/UAV/indirect). READBACK staging
-    // buffers cannot be shader-bound, so they deliberately have no bind flags.
-    // DEFAULT blocks carry DRAWINDIRECT_ARGS so sub-allocated indirect argument
-    // buffers work with ExecuteIndirect-style draws (D3D11 takes the parent
-    // buffer plus an offset). COPY_SOURCE/COPY_DEST are needed for
-    // initial-data uploads and defragmentation copies.
+    // may need (vertex/index/SRV/UAV/indirect). Constant buffers are NOT
+    // placed here: D3D11 constant buffers are limited to 64KB and
+    // SetConstantBuffers takes no offset, so uniform buffers use the
+    // dedicated-allocation path (ISubAllocator::allocateDedicated) instead.
+    // READBACK staging buffers cannot be shader-bound, so they deliberately
+    // have no bind flags.
     D3D11_BIND_FLAG bindFlags = type == 2 ? (D3D11_BIND_FLAG)0
-        : (type == 1 ? D3D11_BIND_CONSTANT_BUFFER
-                   : (D3D11_BIND_FLAG)(D3D11_BIND_VERTEX_BUFFER |
-                      D3D11_BIND_INDEX_BUFFER | D3D11_BIND_CONSTANT_BUFFER |
-                      D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS));
+        : (D3D11_BIND_FLAG)(D3D11_BIND_VERTEX_BUFFER |
+                           D3D11_BIND_INDEX_BUFFER |
+                           D3D11_BIND_SHADER_RESOURCE |
+                           D3D11_BIND_UNORDERED_ACCESS);
     const UINT cpuAccess = type == 1 ? D3D11_CPU_ACCESS_WRITE
                          : type == 2 ? D3D11_CPU_ACCESS_READ
                                      : 0;
-    const UINT misc = type == 0 ? D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS : 0;
+    const UINT misc = 0;
 
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = static_cast<UINT64>(size);
