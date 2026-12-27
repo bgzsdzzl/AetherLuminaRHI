@@ -15,7 +15,7 @@ Expected<InstancePtr> createInstance(const InstanceDesc& desc) {
             return unexpected(Error::NotSupported);
 #endif
         case Backend::D3D11:
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(_MSC_VER)
             return d3d11::createD3D11Instance(desc);
 #else
             return unexpected(Error::NotSupported);
