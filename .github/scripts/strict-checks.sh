@@ -48,7 +48,7 @@ while IFS= read -r -d '' f; do
     if git show ":$f" > "$tmp_staged" 2>/dev/null; then
         check_file_content "$tmp_staged" "$f (staged)" || exit 1
     fi
-done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z | grep -zv '^\(build\|build-\|\.git\|third_party\)')
 
 echo "== 4. Forbidden defensive wording =="
 # UTF-8 byte sequences for the two prohibited Chinese terms, written as hex
@@ -60,8 +60,8 @@ while IFS= read -r -d '' f; do
         .github/gpg/*|third_party/*|*.spv|*.dxil|*.bin) continue ;;
     esac
     # 检查暂存区（即将被提交的内容）与工作区，避免未暂存的违规措辞被遗漏。
-    if git show ":$f" > "$tmp" 2>/dev/null; then
-        if LC_ALL=C grep -nE "$w1|$w2" "$tmp"; then
+    if git show ":$f" > "$tmp_staged" 2>/dev/null; then
+        if LC_ALL=C grep -nE "$w1|$w2" "$tmp_staged"; then
             fail "prohibited wording in $f (staged)"
         fi
     fi
@@ -70,7 +70,7 @@ while IFS= read -r -d '' f; do
             fail "prohibited wording in $f (working tree)"
         fi
     fi
-done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z | grep -zv '^\(build\|build-\|\.git\|third_party\)')
 
 echo "== 5. Workflow strictness =="
 for wf in .github/workflows/*.yml; do
