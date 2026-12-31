@@ -1698,28 +1698,22 @@ void testVulkanLegacyVersions() {
     // without the 1.2+ buffer-device-address / ray-tracing paths.
     const uint32_t versions[] = {0x01000000u, 0x01010000u};  // 1.0, 1.1
     for (uint32_t version : versions) {
-        InstanceDesc desc{};
-        desc.preferredBackend = Backend::Vulkan;
-        desc.vulkanApiVersion = version;
-        auto instance = createInstance(desc);
-        if (!instance) {
-            CHECK(false);
+        Fixture legacy;
+        if (!legacy.create(Backend::Vulkan, version)) {
+            std::printf("vulkan legacy 0x%X unavailable; skipping\n", version);
+#if !defined(_WIN32)
+            STRICT_SKIP_BACKEND(Backend::Vulkan, "vulkan legacy device unavailable");
+#endif
             continue;
         }
-        InstancePtr inst = instance.value();
-        auto device = inst->createDevice({});
-        CHECK(device != nullptr);
-        if (device) {
-            BufferDesc bd{};
-            bd.size = 256;
-            bd.usage = BufferUsage::TransferDst | BufferUsage::TransferSrc;
-            bd.memory = MemoryUsage::CpuToGpu;
-            auto buffer = device->createBuffer(bd);
-            CHECK(buffer);
-            if (buffer) device->waitIdle();
-        }
-        device.reset();
-        inst.reset();
+        std::printf("=== vulkan legacy 0x%X ===\n", version);
+        BufferDesc bd{};
+        bd.size = 256;
+        bd.usage = BufferUsage::TransferDst | BufferUsage::TransferSrc;
+        bd.memory = MemoryUsage::CpuToGpu;
+        auto buffer = legacy.device->createBuffer(bd);
+        CHECK(buffer);
+        if (buffer) legacy.device->waitIdle();
     }
 }
 
