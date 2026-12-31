@@ -685,6 +685,20 @@ public:
     Expected<void> resize(uint32_t w, uint32_t h) noexcept override {
         w_ = w; h_ = h;
         sc_->ResizeBuffers(count_, w, h, toDxgi(fmt_), 0);
+        // rebuild RTVs
+        ComPtr<ID3D11Device> dev; sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
+        textures_.clear(); views_.clear();
+        for (uint32_t i = 0; i < count_; ++i) {
+            ComPtr<ID3D11Texture2D> tex;
+            if (SUCCEEDED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
+                TextureDesc td{}; td.extent = {w, h}; td.format = fmt_; td.mipLevels = 1; td.arrayLayers = 1;
+                auto t = std::make_shared<D3D11Texture>(td, tex);
+                textures_.push_back(t);
+                ComPtr<ID3D11RenderTargetView> rtv;
+                if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
+                views_.push_back(std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, rtv, nullptr));
+            }
+        }
         return {};
     }
     void* nativeHandle() const noexcept override { return sc_.Get(); }
