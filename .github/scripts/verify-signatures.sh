@@ -25,35 +25,45 @@ expected_email="300779389+bgzsdzzl@users.noreply.github.com"
 expected_fpr="32EF872A6D9EF4FAB79ED82C26C925F9F345F179"
 github_fpr="B5690EEEBB952194"
 
+resolve_commit() {
+    local ref="$1"
+    git rev-parse --verify "${ref}^{commit}" 2>/dev/null || true
+}
+
 if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
     base="${BASE_SHA:-}"
     head="${HEAD_SHA:-}"
     [ -n "$base" ] && [ -n "$head" ] || fail "missing PR base/head SHA"
+    base="$(resolve_commit "$base")" || fail "cannot resolve PR base SHA $base"
+    head="$(resolve_commit "$head")" || fail "cannot resolve PR head SHA $head"
     commits="$(git rev-list "${base}..${head}")"
 elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
     before="${BEFORE_SHA:-}"
     zero="0000000000000000000000000000000000000000000000000000000000000000"
     if [ "$before" != "$zero" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+        before="$(resolve_commit "$before")" || fail "cannot resolve push before SHA $before"
         commits="$(git rev-list "${before}..${GITHUB_SHA}")"
     else
         commits="$GITHUB_SHA"
     fi
 else
-    # 本地运行（非 CI）：检查当前提交相对于本地 main/origin-main 的所有提交，
+    # 本地运行（非 CI）：检查当前提交相对于本地 main 的所有提交，
     # 避免只校验 HEAD 而漏掉分支上早期未签名的提交。
+    local_base=""
     if git rev-parse --verify origin/main >/dev/null 2>&1; then
-        base_ref="origin/main"
+        local_base="$(git rev-parse --verify origin/main^{commit})"
     elif git rev-parse --verify main >/dev/null 2>&1; then
-        base_ref="main"
-    else
-        base_ref=""
+        local_base="$(git rev-parse --verify main^{commit})"
     fi
-    if [ -n "$base_ref" ] && git merge-base --is-ancestor "$base_ref" "$GITHUB_SHA" 2>/dev/null; then
-        commits="$(git rev-list "${base_ref}..${GITHUB_SHA}")"
+    if [ -n "$local_base" ] && git merge-base --is-ancestor "$local_base" "$GITHUB_SHA" 2>/dev/null; then
+        commits="$(git rev-list "${local_base}..${GITHUB_SHA}")"
     else
         commits="$GITHUB_SHA"
     fi
 fi
+
+# 范围为空时（例如 workflow_dispatch 在目标分支顶端），仍验证 GITHUB_SHA 本身。
+[ -z "$commits" ] && commits="$GITHUB_SHA"
 
 count=0
 while IFS= read -r sha; do
@@ -82,9 +92,10 @@ if [ -n "${GITHUB_REF:-}" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
     git verify-tag "$GITHUB_REF_NAME" || fail "unsigned or invalid tag $GITHUB_REF_NAME"
     echo "GPG verified tag $GITHUB_REF_NAME"
 elif [ -z "${GITHUB_REF:-}" ]; then
-    tag="$(git describe --tags --exact-match "$GITHUB_SHA" 2>/dev/null || true)"
-    if [ -n "$tag" ] && [[ "$tag" == v* ]]; then
+    # 枚举所有指向 GITHUB_SHA 的 v* 标签，验证每一个发行标签。
+    while IFS= read -r tag; do
+        [ -n "$tag" ] || continue
         git verify-tag "$tag" || fail "unsigned or invalid tag $tag"
         echo "GPG verified tag $tag"
-    fi
+    done < <(git tag --points-at "$GITHUB_SHA" 2>/dev/null | grep '^v' || true)
 fi

@@ -8,7 +8,7 @@
 - **各后端使用原生着色器语言**：D3D12 = HLSL/DXIL，OpenGL = GLSL，Vulkan = GLSL/SPIR-V，OpenGL ES = GLSL ES。公共层不强制单一语言，通过 `ShaderDesc` + `ShaderLanguage`（GLSL/HLSL/ALS）抽象。
 - **D3D12 严格使用 D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，不升级到 12.2。
 - **仓库对象格式为 SHA-256**（`git init --object-format=sha256`），不再使用 SHA-1。
-- **提交签名**：使用 `git commit -S` 并配置可用的 GPG 签名密钥（`git config user.signingkey`）。CI 的 `verify-signatures.sh` 只接受两类签名：维护者密钥 `985AF91085CDF437`（邮箱 `300779389+bgzsdzzl@users.noreply.github.com`）以及 GitHub web-flow 密钥 `B5690EEEBB952194`（仅用于 GitHub UI 产生的 merge/squash 提交，作者为 `noreply@github.com` 或 `bgzsdzzl` 地址）。用其他密钥签名的提交会被 CI 拒绝并阻塞合并；在 Fork 仓库上提交前，请确认你的提交者邮箱与你要使用的密钥匹配。
+- **提交签名**：使用 `git commit -S` 并配置 GPG 签名密钥（`git config user.signingkey`）。维护者的主密钥 key ID 是 `985AF91085CDF437`，签名子密钥 fingerprint 是 `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`；CI 的 `verify-signatures.sh` 校验签名子密钥 fingerprint `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`（邮箱 `300779389+bgzsdzzl@users.noreply.github.com`），以及 GitHub web-flow 密钥 `B5690EEEBB952194`（仅用于 GitHub UI 产生的 merge/squash 提交，作者为 `noreply@github.com` 或 `bgzsdzzl` 地址）。用其他密钥签名的提交会被 CI 拒绝并阻塞合并。外部贡献者无需持有维护者私钥：Fork 仓库的 PR 由维护者审查后 squash merge，squash commit 由 GitHub web-flow 签名，CI 接受该签名。在 Fork 仓库上提交前，请确认你的提交者邮箱与你要使用的密钥匹配。
 
 ## 发版流程
 
@@ -102,7 +102,7 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 - [ ] 提交已签名（`git commit -S`）。
 - [ ] 运行等价的严格检查：Linux/WSL 执行 `bash .github/scripts/strict-checks.sh`（未设 `GITHUB_WORKSPACE` 时会自动回退到当前 git 仓库根目录）；Windows 请在 Git Bash 中运行等价检查。
 - [ ] 如涉及 D3D11：在 Windows MSVC 环境构建并运行测试（D3D11 仅 MSVC）。
-- [ ] 如涉及 OpenGL ES / Android：NDK 需在**主机**上安装，Android 虚拟机/实机作为构建与运行目标；交叉编译 GLES 测试/示例并运行。当前 `android/app` 的 JNI 桥仅验证 `createInstance(Backend::OpenGLES)` 与设备/版本信息，**尚未包含 draw/dispatch/像素回读的完整渲染用例**；如需完全满足清单，请补充绘制用例或在清单中标注实际验证范围。该项为手动/发布前检查，CI 不强制执行。
+- [ ] 如涉及 OpenGL ES / Android：NDK 需在**主机**上安装，Android 虚拟机/实机作为构建与运行目标。当前可进行的验证仅限于 **Android instance-creation smoke test**：交叉编译 `android/app` 并运行，确认 `createInstance(Backend::OpenGLES)` 成功并打印设备/版本信息。完整的 GLES 渲染测试目标与 draw/dispatch/像素回读运行过程尚未提供，在此之前该项仅限于 instance-creation 验证；该项为手动/发布前检查，CI 不强制执行。
 - [ ] 未引入脚本语言运行时依赖；`tools/` 脚本不参与库编译。
 
 ## 验证检查列表
@@ -112,7 +112,7 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 | 严格静态检查 / 对象格式 / 文本 hygiene | Linux / Windows | `strict-checks.sh` | 仅 Linux CI；Windows 请在 Git Bash 本地等价运行 |
 | Linux GCC + Vulkan (lavapipe) GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
 | Linux Clang + GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
-| OpenGL 后端（本地手动） | 带 OpenGL 驱动的本地环境 | 构建 + `ctest` | 否（无专用 CI GPU 行） |
+| OpenGL 后端（本地手动） | 带 OpenGL 驱动的本地环境 | 构建 + 手动运行 OpenGL 后端用例 | 否（`ctest` 的 `test_render` 不包含 OpenGL 后端，需单独验证） |
 | Windows MSVC (/WX, D3D11/D3D12) | Windows + WARP/驱动 | 构建 + `ctest` | 是 |
 | Windows MinGW (-Werror) | Windows | 构建 + `ctest` | 是 |
 | 共享库 + install + C ABI 冒烟 | Linux | 安装/消费者构建 | 是 |

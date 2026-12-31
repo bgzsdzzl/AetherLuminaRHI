@@ -25,7 +25,15 @@ while IFS= read -r -d '' f; do
     case "$f" in
         third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
     esac
-    cat "$f" > "$tmp"
+    # 拒绝符号链接：避免读取指向无界数据源的链接耗尽 runner 磁盘。
+    if [ -L "$f" ]; then
+        fail "symlink tracked in repository: $f"
+    fi
+    # 优先读暂存区（即将被 git commit 存储的内容）；新文件未暂存时回退工作区。
+    # `git show :$f` 不会因工作区删除而失败，因此未暂存的删除不会中止检查。
+    if ! git show ":$f" > "$tmp" 2>/dev/null; then
+        cat "$f" > "$tmp" || continue
+    fi
     grep -Iq . "$tmp" || continue
     LC_ALL=C grep -q $'\r' "$tmp" && fail "CRLF line ending: $f"
     LC_ALL=C grep -nE '[[:blank:]]+$' "$tmp" && fail "trailing whitespace: $f"
@@ -42,10 +50,16 @@ while IFS= read -r -d '' f; do
     case "$f" in
         .github/gpg/*|third_party/*|*.spv|*.dxil|*.bin) continue ;;
     esac
-    git show ":$f" > "$tmp"
-    grep -Iq . "$tmp" || continue
-    if LC_ALL=C grep -nE "$w1|$w2" "$tmp"; then
-        fail "prohibited wording in $f"
+    # 检查暂存区（即将被提交的内容）与工作区，避免未暂存的违规措辞被遗漏。
+    if git show ":$f" > "$tmp" 2>/dev/null; then
+        if LC_ALL=C grep -nE "$w1|$w2" "$tmp"; then
+            fail "prohibited wording in $f (staged)"
+        fi
+    fi
+    if [ -f "$f" ] && ! [ -L "$f" ]; then
+        if LC_ALL=C grep -nE "$w1|$w2" "$f"; then
+            fail "prohibited wording in $f (working tree)"
+        fi
     fi
 done < <(git ls-files -z)
 
