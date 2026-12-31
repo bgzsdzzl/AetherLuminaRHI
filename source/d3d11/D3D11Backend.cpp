@@ -469,7 +469,10 @@ public:
         device_->CreateShaderResourceView(t->tex(), &srvd, &srv);
         ComPtr<ID3D11RenderTargetView> rtv;
         device_->CreateRenderTargetView(t->tex(), nullptr, &rtv);
-        return std::make_shared<D3D11TextureView>(texture, viewDesc, srv, rtv, nullptr);
+        ComPtr<ID3D11DepthStencilView> dsv;
+        if (t->desc().format == Format::D32Float || t->desc().format == Format::D24UnormS8Uint)
+            device_->CreateDepthStencilView(t->tex(), nullptr, &dsv);
+        return std::make_shared<D3D11TextureView>(texture, viewDesc, srv, rtv, dsv);
     }
     Expected<SamplerPtr> createSampler(const SamplerDesc& desc) override {
         D3D11_SAMPLER_DESC sd{};
