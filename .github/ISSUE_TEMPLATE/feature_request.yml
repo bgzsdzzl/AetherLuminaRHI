@@ -24,12 +24,12 @@ body:
     id: alternatives
     attributes:
       label: 替代方案
-      description: 你考虑过的其他方案。
+      description: 你考虑的其他方案。
   - type: textarea
     id: backends
     attributes:
       label: 涉及的后端
-      description: Vulkan / D3D12 / OpenGL / 公共层
+      description: Vulkan / D3D12 / OpenGL / D3D11 / OpenGL ES / 公共层 / Android
+      placeholder: 例如 Vulkan + Android OpenGL ES
     validations:
       required: true
-
