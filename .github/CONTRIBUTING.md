@@ -43,7 +43,7 @@ tag 推送后 CI 会自动创建 Release，无需 agent 再操作。
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential ninja-build cmake libvulkan-dev libgl1-mesa-dev libx11-dev glslang-tools
+sudo apt-get install -y build-essential ninja-build cmake libvulkan-dev libgl1-mesa-dev libx11-dev glslang-tools mesa-vulkan-drivers
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
@@ -66,6 +66,8 @@ ctest --test-dir build-msvc --output-on-failure
 ### Windows (MinGW)
 
 ```powershell
+# 需先安装 Vulkan SDK（提供 Vulkan 头/库与 glslangValidator），并将
+# %VULKAN_SDK%\Bin 加入 PATH，否则 CMake 配置会因找不到 Vulkan 而失败。
 cmake -S . -B build-mingw -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-mingw -j4
 ctest --test-dir build-mingw --output-on-failure
@@ -107,7 +109,7 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 
 | 项目 | 环境 | 执行方式 | CI |
 |---|---|---|---|
-| 严格静态检查 / 对象格式 / 文本 hygiene | Linux / Windows | `strict-checks.sh` | 是 |
+| 严格静态检查 / 对象格式 / 文本 hygiene | Linux / Windows | `strict-checks.sh` | 仅 Linux CI；Windows 请在 Git Bash 本地等价运行 |
 | Linux GCC + Vulkan (lavapipe) GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
 | Linux Clang + GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
 | OpenGL 后端（本地手动） | 带 OpenGL 驱动的本地环境 | 构建 + `ctest` | 否（无专用 CI GPU 行） |

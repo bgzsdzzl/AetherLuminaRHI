@@ -39,7 +39,20 @@ elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
         commits="$GITHUB_SHA"
     fi
 else
-    commits="$GITHUB_SHA"
+    # 本地运行（非 CI）：检查当前提交相对于本地 main/origin-main 的所有提交，
+    # 避免只校验 HEAD 而漏掉分支上早期未签名的提交。
+    if git rev-parse --verify origin/main >/dev/null 2>&1; then
+        base_ref="origin/main"
+    elif git rev-parse --verify main >/dev/null 2>&1; then
+        base_ref="main"
+    else
+        base_ref=""
+    fi
+    if [ -n "$base_ref" ] && git merge-base --is-ancestor "$base_ref" "$GITHUB_SHA" 2>/dev/null; then
+        commits="$(git rev-list "${base_ref}..${GITHUB_SHA}")"
+    else
+        commits="$GITHUB_SHA"
+    fi
 fi
 
 count=0
@@ -65,7 +78,13 @@ while IFS= read -r sha; do
 done <<< "$commits"
 echo "GPG verified $count commit(s)"
 
-if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+if [ -n "${GITHUB_REF:-}" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
     git verify-tag "$GITHUB_REF_NAME" || fail "unsigned or invalid tag $GITHUB_REF_NAME"
     echo "GPG verified tag $GITHUB_REF_NAME"
+elif [ -z "${GITHUB_REF:-}" ]; then
+    tag="$(git describe --tags --exact-match "$GITHUB_SHA" 2>/dev/null || true)"
+    if [ -n "$tag" ] && [[ "$tag" == v* ]]; then
+        git verify-tag "$tag" || fail "unsigned or invalid tag $tag"
+        echo "GPG verified tag $tag"
+    fi
 fi

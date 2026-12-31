@@ -25,7 +25,7 @@ while IFS= read -r -d '' f; do
     case "$f" in
         third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
     esac
-    git show ":$f" > "$tmp"
+    cat "$f" > "$tmp"
     grep -Iq . "$tmp" || continue
     LC_ALL=C grep -q $'\r' "$tmp" && fail "CRLF line ending: $f"
     LC_ALL=C grep -nE '[[:blank:]]+$' "$tmp" && fail "trailing whitespace: $f"
