@@ -27,7 +27,7 @@ github_fpr="B5690EEEBB952194"
 
 resolve_commit() {
     local ref="$1"
-    git rev-parse --verify "${ref}^{commit}" 2>/dev/null || true
+    git rev-parse --verify "${ref}^{commit}" 2>/dev/null
 }
 
 if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
@@ -67,7 +67,8 @@ else
             fi
         fi
     else
-        commits="$GITHUB_SHA"
+        # 无本地 main/ref：枚举当前分支上所有可达提交，避免只校验 HEAD。
+        commits="$(git rev-list HEAD 2>/dev/null || echo "$GITHUB_SHA")"
     fi
 fi
 
@@ -104,12 +105,22 @@ done <<< "$commits"
 echo "GPG verified $count commit(s)"
 
 if [ -n "${GITHUB_REF:-}" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+    tag_fpr="$(git log -1 --format=%GF "$GITHUB_REF_NAME" 2>/dev/null || true)"
+    case "$tag_fpr" in
+        *"$expected_fpr"*|*"$github_fpr"*) ;;
+        *) fail "tag $GITHUB_REF_NAME signed by untrusted key $tag_fpr" ;;
+    esac
     git verify-tag "$GITHUB_REF_NAME" || fail "unsigned or invalid tag $GITHUB_REF_NAME"
     echo "GPG verified tag $GITHUB_REF_NAME"
 elif [ -z "${GITHUB_REF:-}" ]; then
-    # 枚举所有指向 GITHUB_SHA 的 v* 标签，验证每一个发行标签。
+    # 枚举所有指向 GITHUB_SHA 的 v* 标签，验证每一个发行标签的签名者。
     while IFS= read -r tag; do
         [ -n "$tag" ] || continue
+        tag_fpr="$(git log -1 --format=%GF "$tag" 2>/dev/null || true)"
+        case "$tag_fpr" in
+            *"$expected_fpr"*|*"$github_fpr"*) ;;
+            *) fail "tag $tag signed by untrusted key $tag_fpr" ;;
+        esac
         git verify-tag "$tag" || fail "unsigned or invalid tag $tag"
         echo "GPG verified tag $tag"
     done < <(git tag --points-at "$GITHUB_SHA" 2>/dev/null | grep '^v' || true)

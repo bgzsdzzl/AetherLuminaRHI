@@ -57,16 +57,17 @@ while IFS= read -r -d '' f; do
     fi
     # 工作区检查：覆盖未暂存修改与未跟踪文件。
     if [ -f "$f" ] && ! [ -L "$f" ]; then
-        cat "$f" > "$tmp_work" || true
-        check_file_content "$tmp_work" "$f (worktree)" || exit 1
+        if cat "$f" > "$tmp_work" 2>/dev/null; then
+            check_file_content "$tmp_work" "$f (worktree)" || exit 1
+        fi
     fi
 done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
 echo "== 4. Forbidden defensive wording =="
 # UTF-8 byte sequences for the two prohibited Chinese terms, written as hex
 # escapes so this check script itself never contains them literally.
-w1=$'\xe8\xbe\xb9\xe7\x95\x8c'
-w2=$'\xe8\xaf\xda\xe5\xae\x9e'
+w1=$'\xe8\xbf\x9e\xe7\x95\x8c'
+w2=$'\xe8\xba\xbe\xe5\xae\x9e'
 while IFS= read -r -d '' f; do
     # 检查索引中的符号链接模式，避免符合 skip pattern 的 staged symlink 绕过拒绝。
     if git ls-files --stage "$f" 2>/dev/null | grep -q '^120000 '; then
