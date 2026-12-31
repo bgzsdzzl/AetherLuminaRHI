@@ -36,7 +36,15 @@ using Microsoft::WRL::ComPtr;
 namespace aether_lumina_rhi::d3d11 {
 namespace {
 
-// ---- enum conversions (kept minimal) ----
+uint32_t d3d11FormatSize(Format f) noexcept {
+    switch (f) {
+        case Format::R8Unorm: case Format::R8Uint: case Format::R8Sint: return 1;
+        case Format::RG8Unorm: case Format::R16Float: case Format::R16Uint: return 2;
+        case Format::RGBA8Unorm: case Format::RGBA8UnormSrgb: case Format::BGRA8Unorm: case Format::R32Float: case Format::R32Uint: return 4;
+        case Format::RGBA16Float: return 8;
+        default: return 4;
+    }
+}
 DXGI_FORMAT toDxgi(Format format) noexcept {
     switch (format) {
         case Format::RGBA8Unorm: return DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -321,15 +329,16 @@ public:
     sd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     ComPtr<ID3D11Texture2D> staging;
     if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) return;
-    void* srcPtr = b->map();
-    if (srcPtr) {
-        D3D11_MAPPED_SUBRESOURCE ms{};
-        if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_WRITE, 0, &ms))) {
-            memcpy(ms.pData, srcPtr, (size_t)t->desc().extent.width * t->desc().extent.height * 4);
-            ctx_->Unmap(staging.Get(), 0);
-        }
-        b->unmap();
+    uint32_t bpp = d3d11FormatSize(t->desc().format);
+size_t total = (size_t)t->desc().extent.width * t->desc().extent.height * bpp;
+if (srcPtr) {
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_WRITE, 0, &ms))) {
+        memcpy(ms.pData, srcPtr, total);
+        ctx_->Unmap(staging.Get(), 0);
     }
+    b->unmap();
+}
     ctx_->CopyResource(t->tex(), staging.Get());
 }
     void copyImageToBuffer(ITexture* src, ImageLayout, IBuffer* dst, std::span<const BufferImageCopy> regions) noexcept override {
@@ -351,7 +360,10 @@ if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) continue;
         D3D11_MAPPED_SUBRESOURCE ms{};
         if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
             void* dstPtr = b->map();
-            if (dstPtr) memcpy(dstPtr, ms.pData, r.bufferRowLength ? r.bufferRowLength : (size_t)t->desc().extent.width * t->desc().extent.height * 4);
+            uint32_t bpp = d3d11FormatSize(t->desc().format);
+uint32_t rowBytes = r.bufferRowLength ? r.bufferRowLength * bpp : t->desc().extent.width * bpp;
+size_t total = (size_t)rowBytes * t->desc().extent.height;
+if (dstPtr) memcpy(dstPtr, ms.pData, total);
             b->unmap();
             ctx_->Unmap(staging.Get(), 0);
         }
