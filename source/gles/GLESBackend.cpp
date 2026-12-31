@@ -607,71 +607,6 @@ static GLenum toGl(ShaderStage s) noexcept {
     }
 }
 
-static GLenum toGl(PrimitiveTopology t) noexcept {
-    switch (t) {
-        case PrimitiveTopology::TriangleList: return GL_TRIANGLES;
-        case PrimitiveTopology::TriangleStrip: return GL_TRIANGLE_STRIP;
-        case PrimitiveTopology::PointList: return GL_POINTS;
-        case PrimitiveTopology::LineList: return GL_LINES;
-        default: return GL_TRIANGLES;
-    }
-}
-
-static GLenum toGl(CullMode c) noexcept {
-    switch (c) {
-        case CullMode::Back: return BACK;
-        case CullMode::Front: return FRONT;
-        case CullMode::FrontAndBack: return FRONT_AND_BACK;
-        default: return BACK;
-    }
-}
-
-static GLenum toGl(FrontFace f) noexcept {
-    return f == FrontFace::Clockwise ? CW : CCW;
-}
-
-static GLenum toGl(CompareOp o) noexcept {
-    switch (o) {
-        case CompareOp::Never: return NEVER;
-        case CompareOp::Less: return LESS;
-        case CompareOp::Equal: return EQUAL;
-        case CompareOp::LessEqual: return LEQUAL;
-        case CompareOp::Greater: return GREATER;
-        case CompareOp::NotEqual: return NOTEQUAL;
-        case CompareOp::GreaterEqual: return GEQUAL;
-        default: return ALWAYS;
-    }
-}
-
-static GLenum toGl(BlendFactor f) noexcept {
-    switch (f) {
-        case BlendFactor::Zero: return ZERO;
-        case BlendFactor::One: return ONE;
-        case BlendFactor::SrcColor: return SRC_COLOR;
-        case BlendFactor::OneMinusSrcColor: return ONE_MINUS_SRC_COLOR;
-        case BlendFactor::DstColor: return DST_COLOR;
-        case BlendFactor::OneMinusDstColor: return ONE_MINUS_DST_COLOR;
-        case BlendFactor::SrcAlpha: return SRC_ALPHA;
-        case BlendFactor::OneMinusSrcAlpha: return ONE_MINUS_SRC_ALPHA;
-        case BlendFactor::DstAlpha: return DST_ALPHA;
-        case BlendFactor::OneMinusDstAlpha: return ONE_MINUS_DST_ALPHA;
-        case BlendFactor::ConstantColor: return CONSTANT_COLOR;
-        case BlendFactor::OneMinusConstantColor: return ONE_MINUS_CONSTANT_COLOR;
-        default: return ONE;
-    }
-}
-
-static GLenum toGl(BlendOp o) noexcept {
-    switch (o) {
-        case BlendOp::Add: return FUNC_ADD;
-        case BlendOp::Subtract: return FUNC_SUBTRACT;
-        case BlendOp::ReverseSubtract: return FUNC_REVERSE_SUBTRACT;
-        case BlendOp::Min:
-        case BlendOp::Max:
-        default: return FUNC_ADD;
-    }
-}
-
 static GLenum toGl(Filter f) noexcept {
     return f == Filter::Nearest ? NEAREST : LINEAR;
 }
@@ -712,7 +647,7 @@ public:
     }
     size_t codeSize() const noexcept override { return desc_.codeSize; }
     const void* code() const noexcept override { return desc_.code; }
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(shader_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(shader_)); }
     GLuint shader() const noexcept { return shader_; }
 
 private:
@@ -755,7 +690,7 @@ public:
     }
     void flushMappedRange(uint64_t, uint64_t) noexcept override {}
     uint64_t deviceAddress() const noexcept override { return 0; }
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(buffer_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(buffer_)); }
     GLuint buffer() const noexcept { return buffer_; }
 
 private:
@@ -777,7 +712,7 @@ public:
         if (texture_) gles_DeleteTextures(1, &texture_);
     }
     const TextureDesc& desc() const noexcept override { return desc_; }
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(texture_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(texture_)); }
     GLuint texture() const noexcept { return texture_; }
     GLenum target() const noexcept { return target_; }
 
@@ -799,7 +734,7 @@ public:
     }
     ITexture* texture() const noexcept override { return texture_; }
     const TextureViewDesc& desc() const noexcept override { return desc_; }
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(framebuffer_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(framebuffer_)); }
     GLuint framebuffer() const noexcept { return framebuffer_; }
 
 private:
@@ -819,7 +754,7 @@ public:
         if (texture_) gles_DeleteTextures(1, &texture_);
     }
     const SamplerDesc& desc() const noexcept override { return desc_; }
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(texture_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(texture_)); }
     GLuint texture() const noexcept { return texture_; }
 
 private:
@@ -864,7 +799,7 @@ public:
     bool isCompute() const noexcept override { return compute_; }
     const std::vector<BindGroupLayoutPtr>& bindGroupLayouts() const noexcept override { return layouts_; }
     uint32_t pushConstantSize() const noexcept override { return pushSize_; }
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(program_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(program_)); }
     void* layoutHandle() const noexcept override { return nullptr; }
     GLuint program() const noexcept { return program_; }
     GLuint vao() const noexcept { return vao_; }
@@ -897,7 +832,7 @@ public:
         if (fbo_) gles_DeleteFramebuffers(1, &fbo_);
     }
     const FramebufferDesc& desc() const noexcept override { return desc_; }
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(fbo_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(fbo_)); }
     GLuint fbo() const noexcept { return fbo_; }
 
 private:
@@ -947,7 +882,7 @@ public:
         }
         return true;
     }
-    void reset(uint32_t first, uint32_t count) noexcept override {}
+    void reset(uint32_t /*first*/, uint32_t /*count*/) noexcept override {}
     void* nativeHandle() const noexcept override { return (void*)ids_; }
 
 private:
@@ -984,14 +919,14 @@ public:
         gles_UseProgram(p->program());
         if (p->vao()) gles_BindVertexArray(p->vao());
     }
-    void bindVertexBuffers(uint32_t, std::span<IBuffer* const> buffers, std::span<const uint64_t> offsets) noexcept override {
+    void bindVertexBuffers(uint32_t, std::span<IBuffer* const> buffers, std::span<const uint64_t> /*offsets*/) noexcept override {
         for (size_t i = 0; i < buffers.size(); ++i) {
             auto* b = static_cast<GLESBuffer*>(buffers[i]);
             if (!b) continue;
             gles_BindBuffer(GL_ARRAY_BUFFER, b->buffer());
         }
     }
-    void bindIndexBuffer(IBuffer* buffer, uint64_t offset, IndexType) noexcept override {
+    void bindIndexBuffer(IBuffer* buffer, uint64_t /*offset*/, IndexType) noexcept override {
         if (!buffer) return;
         auto* b = static_cast<GLESBuffer*>(buffer);
         gles_BindBuffer(ELEMENT_ARRAY_BUFFER, b->buffer());
@@ -1009,7 +944,7 @@ public:
             gles_Scissor((GLint)s.offset.x, (GLint)s.offset.y, (GLsizei)s.extent.width, (GLsizei)s.extent.height);
         }
     }
-    void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance) noexcept override {
+    void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t /*firstInstance*/) noexcept override {
         if (instanceCount == 0) instanceCount = 1;
         gles_DrawArrays(GL_TRIANGLES, (GLint)firstVertex, (GLsizei)vertexCount);
     }
@@ -1049,9 +984,9 @@ public:
         GLuint* ids = (GLuint*)qp->nativeHandle();
         gles_QueryCounter(ids[queryIndex], TIMESTAMP);
     }
-    void resetQueryPool(IQueryPool* pool, uint32_t first, uint32_t count) noexcept override {}
+    void resetQueryPool(IQueryPool* /*pool*/, uint32_t /*first*/, uint32_t /*count*/) noexcept override {}
     void executeCmds(std::span<ICommandBuffer* const>) noexcept override {}
-    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(vao_); }
+    void* nativeHandle() const noexcept override { return reinterpret_cast<void*>(static_cast<uintptr_t>(vao_)); }
 
 private:
     GLuint vao_ = 0;
@@ -1379,11 +1314,10 @@ public:
         EGLConfig config = nullptr;
         egl_ChooseConfig(eglDisplay, attribs, &config, 1, &numConfigs);
 
-        int reqMajor = 3, reqMinor = 0;
+        int reqMajor = 3;
         if (desc.openglApiVersion != 0) {
             reqMajor = (int)(desc.openglApiVersion / 100);
-            reqMinor = (int)(desc.openglApiVersion % 100);
-            if (reqMajor < 2) { reqMajor = 2; reqMinor = 0; }
+            if (reqMajor < 2) reqMajor = 2;
         }
         const EGLint ctxAttribs[] = {
             EGL_CONTEXT_CLIENT_VERSION, reqMajor,
@@ -1429,10 +1363,14 @@ public:
             }
             const GLubyte* version = gles_GetString(VERSION);
             if (version) {
-                int major = 0, minor = 0;
-                if (std::sscanf((const char*)version, "%d.%d", &major, &minor) == 2) {
-                    state_->info.apiVersion = (uint32_t)(major * 100 + minor);
+                int glMajor = 0, glMinor = 0;
+                const char* p = (const char*)version;
+                while (*p >= '0' && *p <= '9') { glMajor = glMajor * 10 + (*p - '0'); ++p; }
+                if (*p == '.') {
+                    ++p;
+                    while (*p >= '0' && *p <= '9') { glMinor = glMinor * 10 + (*p - '0'); ++p; }
                 }
+                if (glMajor > 0) state_->info.apiVersion = (uint32_t)(glMajor * 100 + glMinor);
             }
         }
         if (gles_GetIntegerv) {

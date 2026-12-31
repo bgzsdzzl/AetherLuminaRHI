@@ -241,12 +241,19 @@ static bool loadGLProcs() noexcept {
 
 
 #if defined(_WIN32)
-static bool loadWglProcs(HDC hDC) noexcept {
-    wglChoosePixelFormatARB_fn =
-        (wglChoosePixelFormatARB_t)wglGetProcAddress("wglChoosePixelFormatARB");
-    wglCreateContextAttribsARB_fn =
-        (wglCreateContextAttribsARB_t)wglGetProcAddress(
-            "wglCreateContextAttribsARB");
+template <typename Fn>
+static Fn loadWglProc(const char* name) noexcept {
+    Fn fn = nullptr;
+    if (PROC raw = wglGetProcAddress(name)) {
+        static_assert(sizeof(raw) == sizeof(fn), "function pointer size mismatch");
+        std::memcpy(&fn, &raw, sizeof(fn));
+    }
+    return fn;
+}
+
+static bool loadWglProcs(HDC /*hDC*/) noexcept {
+    wglChoosePixelFormatARB_fn = loadWglProc<wglChoosePixelFormatARB_t>("wglChoosePixelFormatARB");
+    wglCreateContextAttribsARB_fn = loadWglProc<wglCreateContextAttribsARB_t>("wglCreateContextAttribsARB");
     return wglChoosePixelFormatARB_fn != nullptr &&
            wglCreateContextAttribsARB_fn != nullptr;
 }
@@ -271,30 +278,6 @@ static GLenum toGl(Format f) noexcept {
     }
 }
 
-static GLenum toGlGlType(Format f) noexcept {
-    switch (f) {
-        case Format::R8Unorm: case Format::RGBA8Unorm:
-        case Format::RGBA8UnormSrgb: case Format::BGRA8Unorm:
-        case Format::BGRA8UnormSrgb: return GL_UNSIGNED_BYTE;
-        case Format::R32Float: case Format::RGBA32Float: return GL_FLOAT;
-        default: return GL_UNSIGNED_BYTE;
-    }
-}
-
-static GLenum toGl(Flags<BufferUsage> u) noexcept {
-    GLenum g = 0;
-    if (u.hasAll(BufferUsage::TransferDst | BufferUsage::Uniform |
-                 BufferUsage::Vertex | BufferUsage::Index))
-        g |= GL_DYNAMIC_STORAGE_BIT;
-    if (u.has(BufferUsage::Storage)) g |= GL_DYNAMIC_STORAGE_BIT;
-    if ((u & (BufferUsage::TransferDst | BufferUsage::Uniform |
-              BufferUsage::Vertex | BufferUsage::Index | BufferUsage::Storage))
-            .empty() &&
-        u.has(BufferUsage::TransferSrc))
-        g |= GL_MAP_READ_BIT;
-    return g;
-}
-
 static GLenum toGl(ShaderStage s) noexcept {
     switch (s) {
         case ShaderStage::Vertex: return GL_VERTEX_SHADER;
@@ -302,29 +285,6 @@ static GLenum toGl(ShaderStage s) noexcept {
         case ShaderStage::Compute: return GL_COMPUTE_SHADER;
         default: return GL_VERTEX_SHADER;
     }
-}
-
-static GLenum toGl(PrimitiveTopology t) noexcept {
-    switch (t) {
-        case PrimitiveTopology::TriangleList: return GL_TRIANGLES;
-        case PrimitiveTopology::TriangleStrip: return GL_TRIANGLE_STRIP;
-        case PrimitiveTopology::PointList: return GL_POINTS;
-        case PrimitiveTopology::LineList: return GL_LINES;
-        default: return GL_TRIANGLES;
-    }
-}
-
-static GLenum toGl(CullMode c) noexcept {
-    switch (c) {
-        case CullMode::Back: return GL_BACK;
-        case CullMode::Front: return GL_FRONT;
-        case CullMode::FrontAndBack: return GL_FRONT_AND_BACK;
-        default: return GL_BACK;
-    }
-}
-
-static GLenum toGl(FrontFace f) noexcept {
-    return f == FrontFace::Clockwise ? GL_CW : GL_CCW;
 }
 
 static GLenum toGl(CompareOp o) noexcept {
@@ -337,48 +297,6 @@ static GLenum toGl(CompareOp o) noexcept {
         case CompareOp::NotEqual: return GL_NOTEQUAL;
         case CompareOp::GreaterEqual: return GL_GEQUAL;
         default: return GL_ALWAYS;
-    }
-}
-
-static GLenum toGl(StencilOp o) noexcept {
-    switch (o) {
-        case StencilOp::Keep: return GL_KEEP;
-        case StencilOp::Zero: return GL_ZERO;
-        case StencilOp::Replace: return GL_REPLACE;
-        case StencilOp::IncrementSaturate: return GL_INCR;
-        case StencilOp::DecrementSaturate: return GL_DECR;
-        case StencilOp::Invert: return GL_INVERT;
-        default: return GL_KEEP;
-    }
-}
-
-static GLenum toGl(BlendFactor f) noexcept {
-    switch (f) {
-        case BlendFactor::Zero: return GL_ZERO;
-        case BlendFactor::One: return GL_ONE;
-        case BlendFactor::SrcColor: return GL_SRC_COLOR;
-        case BlendFactor::OneMinusSrcColor: return GL_ONE_MINUS_SRC_COLOR;
-        case BlendFactor::DstColor: return GL_DST_COLOR;
-        case BlendFactor::OneMinusDstColor: return GL_ONE_MINUS_DST_COLOR;
-        case BlendFactor::SrcAlpha: return GL_SRC_ALPHA;
-        case BlendFactor::OneMinusSrcAlpha: return GL_ONE_MINUS_SRC_ALPHA;
-        case BlendFactor::DstAlpha: return GL_DST_ALPHA;
-        case BlendFactor::OneMinusDstAlpha: return GL_ONE_MINUS_DST_ALPHA;
-        case BlendFactor::ConstantColor: return GL_CONSTANT_COLOR;
-        case BlendFactor::OneMinusConstantColor:
-            return GL_ONE_MINUS_CONSTANT_COLOR;
-        default: return GL_ONE;
-    }
-}
-
-static GLenum toGl(BlendOp o) noexcept {
-    switch (o) {
-        case BlendOp::Add: return GL_FUNC_ADD;
-        case BlendOp::Subtract: return GL_FUNC_SUBTRACT;
-        case BlendOp::ReverseSubtract: return GL_FUNC_REVERSE_SUBTRACT;
-        case BlendOp::Min: return GL_MIN;
-        case BlendOp::Max: return GL_MAX;
-        default: return GL_FUNC_ADD;
     }
 }
 
@@ -396,17 +314,7 @@ static GLenum toGl(AddressMode a) noexcept {
     }
 }
 
-static GLenum toGl(ImageLayout) noexcept { return 0; }  // no-op for now
 
-static GLenum bindPointFor(DescriptorType t) noexcept {
-    switch (t) {
-        case DescriptorType::UniformBuffer:
-        case DescriptorType::UniformBufferDynamic: return GL_UNIFORM_BUFFER;
-        case DescriptorType::StorageBuffer:
-        case DescriptorType::StorageBufferDynamic: return GL_SHADER_STORAGE_BUFFER;
-        default: return GL_UNIFORM_BUFFER;
-    }
-}
 
 // ===========================================================================
 // Device state
@@ -461,7 +369,7 @@ public:
     size_t codeSize() const noexcept override { return desc_.codeSize; }
     const void* code() const noexcept override { return desc_.code; }
     void* nativeHandle() const noexcept override {
-        return reinterpret_cast<void*>(program_);
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(program_));
     }
     GLuint program() const noexcept { return program_; }
 
@@ -509,7 +417,7 @@ public:
     void flushMappedRange(uint64_t, uint64_t) noexcept override {}
     uint64_t deviceAddress() const noexcept override { return 0; }
     void* nativeHandle() const noexcept override {
-        return reinterpret_cast<void*>(buffer_);
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(buffer_));
     }
     GLuint buffer() const noexcept { return buffer_; }
 
@@ -535,7 +443,7 @@ public:
     }
     const TextureDesc& desc() const noexcept override { return desc_; }
     void* nativeHandle() const noexcept override {
-        return reinterpret_cast<void*>(texture_);
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(texture_));
     }
     GLuint texture() const noexcept { return texture_; }
 
@@ -561,7 +469,7 @@ public:
     ITexture* texture() const noexcept override { return texture_; }
     const TextureViewDesc& desc() const noexcept override { return desc_; }
     void* nativeHandle() const noexcept override {
-        return reinterpret_cast<void*>(view_);
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(view_));
     }
     GLuint view() const noexcept { return view_; }
 
@@ -586,7 +494,7 @@ public:
     }
     const SamplerDesc& desc() const noexcept override { return desc_; }
     void* nativeHandle() const noexcept override {
-        return reinterpret_cast<void*>(sampler_);
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(sampler_));
     }
     GLuint sampler() const noexcept { return sampler_; }
 
@@ -682,14 +590,14 @@ public:
     ~OpenGLPipeline() override = default;
     bool isCompute() const noexcept override { return compute_; }
     bool isRayTracing() const noexcept override { return false; }
-    const std::vector<BindGroupLayoutPtr>& bindGroupLayouts() const noexcept {
+    const std::vector<BindGroupLayoutPtr>& bindGroupLayouts() const noexcept override {
         return bindGroupLayouts_;
     }
     uint32_t pushConstantSize() const noexcept override {
         return pushConstantSize_;
     }
     void* nativeHandle() const noexcept override {
-        return reinterpret_cast<void*>(program_);
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(program_));
     }
     void* layoutHandle() const noexcept override { return nullptr; }
     GLuint program() const noexcept { return program_; }
@@ -733,8 +641,8 @@ private:
 
 class OpenGLCommandBuffer final : public ICommandBuffer {
 public:
-    OpenGLCommandBuffer(DeviceStatePtr state, QueueType queueType)
-        : state_(std::move(state)), queueType_(queueType) {}
+    OpenGLCommandBuffer(DeviceStatePtr state, QueueType /*queueType*/)
+        : state_(std::move(state)) {}
     ~OpenGLCommandBuffer() override = default;
 
     void begin(Flags<CommandBufferUsage> usage = CommandBufferUsage::None) noexcept override {
@@ -762,7 +670,7 @@ public:
     }
     void bindVertexBuffers(uint32_t firstBinding,
                            std::span<IBuffer* const> buffers,
-                           std::span<const uint64_t> offsets) noexcept override {
+                           std::span<const uint64_t> /*offsets*/) noexcept override {
         for (size_t i = 0; i < buffers.size(); ++i) {
             auto* oglBuf = static_cast<OpenGLBuffer*>(buffers[i]);
             gl_BindBufferBase(GL_ARRAY_BUFFER, firstBinding + (uint32_t)i,
@@ -795,7 +703,7 @@ public:
                         (GLsizei)v.width, (GLsizei)v.height);
         }
     }
-    void setScissor(uint32_t first, std::span<const Rect2D> scissors) noexcept override {
+    void setScissor(uint32_t /*first*/, std::span<const Rect2D> scissors) noexcept override {
         for (size_t i = 0; i < scissors.size(); ++i) {
             const auto& s = scissors[i];
             gl_Scissor((GLint)s.offset.x, (GLint)s.offset.y, (GLsizei)s.extent.width,
@@ -804,7 +712,7 @@ public:
     }
 
     void draw(uint32_t vertexCount, uint32_t instanceCount,
-              uint32_t firstVertex, uint32_t firstInstance) noexcept override {
+              uint32_t firstVertex, uint32_t /*firstInstance*/) noexcept override {
         if (instanceCount == 0) instanceCount = 1;
         if (currentPipeline_ && !currentPipeline_->isCompute()) {
             gl_DrawArraysInstanced(GL_TRIANGLES, (GLint)firstVertex,
@@ -881,7 +789,6 @@ public:
 
 private:
     DeviceStatePtr state_;
-    QueueType queueType_ = QueueType::Graphics;
     bool recording_ = false;
     bool currentRenderPass_ = false;
     OpenGLPipeline* currentPipeline_ = nullptr;
@@ -893,7 +800,7 @@ private:
 
 class OpenGLSwapchain final : public ISwapchain {
 public:
-    OpenGLSwapchain(DeviceStatePtr state, void* windowHandle,
+    OpenGLSwapchain(DeviceStatePtr state, void* /*windowHandle*/,
                     const Extent2D& size, Format format, uint32_t imageCount)
         : state_(std::move(state)), size_(size), format_(format),
           imageCount_(imageCount) {}
@@ -1495,39 +1402,40 @@ public:
 #endif
         state_->initialized = true;
 
-        // Query device info.
-        if (glGetString) {
-            const GLubyte* renderer = glGetString(GL_RENDERER);
-            if (renderer) {
-                size_t n = std::strlen((const char*)renderer);
-                if (n >= sizeof(state_->info.deviceName)) n = sizeof(state_->info.deviceName) - 1;
-                std::memcpy(state_->info.deviceName, renderer, n);
-                state_->info.deviceName[n] = '\0';
+        // Query device info. Core GL functions are declared by gl.h and are
+        // always present once a context is current.
+        const GLubyte* renderer = glGetString(GL_RENDERER);
+        if (renderer) {
+            size_t n = std::strlen(reinterpret_cast<const char*>(renderer));
+            if (n >= sizeof(state_->info.deviceName)) n = sizeof(state_->info.deviceName) - 1;
+            std::memcpy(state_->info.deviceName, renderer, n);
+            state_->info.deviceName[n] = '\0';
+        }
+        const GLubyte* vendor = glGetString(GL_VENDOR);
+        if (vendor) {
+            size_t n = std::strlen(reinterpret_cast<const char*>(vendor));
+            if (n >= sizeof(state_->info.vendorName)) n = sizeof(state_->info.vendorName) - 1;
+            std::memcpy(state_->info.vendorName, vendor, n);
+            state_->info.vendorName[n] = '\0';
+        }
+        // Query and parse the actual GL version (e.g. "4.6.0 NVIDIA ...").
+        state_->info.apiVersion = 0;
+        const GLubyte* version = glGetString(GL_VERSION);
+        if (version) {
+            int major = 0, minor = 0;
+            const char* p = reinterpret_cast<const char*>(version);
+            while (*p >= '0' && *p <= '9') { major = major * 10 + (*p - '0'); ++p; }
+            if (*p == '.') {
+                ++p;
+                while (*p >= '0' && *p <= '9') { minor = minor * 10 + (*p - '0'); ++p; }
             }
-            const GLubyte* vendor = glGetString(GL_VENDOR);
-            if (vendor) {
-                size_t n = std::strlen((const char*)vendor);
-                if (n >= sizeof(state_->info.vendorName)) n = sizeof(state_->info.vendorName) - 1;
-                std::memcpy(state_->info.vendorName, vendor, n);
-                state_->info.vendorName[n] = '\0';
-            }
-            // Query and parse the actual GL version (e.g. "4.6.0 NVIDIA ...").
-            state_->info.apiVersion = 0;
-            if (glGetString) {
-                const GLubyte* version = glGetString(GL_VERSION);
-                if (version) {
-                    int major = 0, minor = 0;
-                    if (std::sscanf((const char*)version, "%d.%d", &major, &minor) == 2) {
-                        state_->info.apiVersion = static_cast<uint32_t>(major * 100 + minor);
-                    }
-                }
+            if (major > 0) {
+                state_->info.apiVersion = static_cast<uint32_t>(major * 100 + minor);
             }
         }
-        if (glGetIntegerv) {
-            glGetIntegerv(GL_MAX_TEXTURE_SIZE, (GLint*)&state_->info.maxTextureSize);
-            glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_SIZE,
-                          (GLint*)&state_->info.maxComputeWorkGroupSize);
-        }
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, reinterpret_cast<GLint*>(&state_->info.maxTextureSize));
+        glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_SIZE,
+                      reinterpret_cast<GLint*>(&state_->info.maxComputeWorkGroupSize));
         state_->info.supportsAnisotropy = true;
 
         if (state_ && state_->info.apiVersion) {

@@ -15,11 +15,19 @@ option(RHI_BUILD_TESTS "Build unit and GPU integration tests" ON)
 option(RHI_BUILD_EXAMPLES "Build example applications" ON)
 option(RHI_SHARED "Build AetherLuminaRHI as a shared library" OFF)
 option(RHI_ENABLE_ASSERTIONS "Enable RHI_ASSERT checks" ON)
+option(RHI_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(RHI_REQUIRE_SHADER_TOOLS "Fail configuration if glslangValidator/dxc are missing" OFF)
 
 if(MSVC)
     add_compile_options(/W4 /permissive- /EHsc)
+    if(RHI_WARNINGS_AS_ERRORS)
+        add_compile_options(/WX)
+    endif()
 else()
     add_compile_options(-Wall -Wextra -Wpedantic)
+    if(RHI_WARNINGS_AS_ERRORS)
+        add_compile_options(-Werror)
+    endif()
 endif()
 
 if(RHI_ENABLE_ASSERTIONS)
@@ -83,7 +91,7 @@ endif()
 if(RHI_SHARED)
     add_library(aether_lumina_rhi SHARED ${RHI_SOURCES} ${RHI_PUBLIC_HEADERS})
     target_compile_definitions(aether_lumina_rhi PRIVATE RHI_SHARED RHI_BUILD_DLL ALR_BUILD_DLL)
-    set_target_properties(aether_lumina_rhi PROPERTIES CXX_VISIBILITY_PRESET hidden)
+    set_target_properties(aether_lumina_rhi PROPERTIES CXX_VISIBILITY_PRESET default)
 else()
     add_library(aether_lumina_rhi STATIC ${RHI_SOURCES} ${RHI_PUBLIC_HEADERS})
 endif()
@@ -93,6 +101,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(aether_lumina_rhi PRIVATE -Wno-missing-field-initializers)
     # dxcapi.h uses MSVC __declspec(uuid) which GCC does not understand; harmless here.
     set_source_files_properties(source/Reflection.cpp PROPERTIES COMPILE_OPTIONS "-Wno-attributes;-Wno-cast-function-type")
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # GLESBackend declares the full set of runtime-loaded GLenum constants.
+    set_source_files_properties(source/gles/GLESBackend.cpp PROPERTIES COMPILE_OPTIONS "-Wno-unused-const-variable;-Wno-unused-but-set-global")
 endif()
 
 target_include_directories(aether_lumina_rhi
@@ -151,6 +164,15 @@ find_program(RHI_GLSLANG NAMES glslangValidator glslang
     HINTS "$ENV{VULKAN_SDK}/Bin" "${Vulkan_INCLUDE_DIRS}/../Bin")
 find_program(RHI_DXC NAMES dxc
     HINTS "$ENV{VULKAN_SDK}/Bin" "${Vulkan_INCLUDE_DIRS}/../Bin")
+
+if(RHI_REQUIRE_SHADER_TOOLS)
+    if(NOT RHI_GLSLANG)
+        message(FATAL_ERROR "RHI_REQUIRE_SHADER_TOOLS=ON: glslangValidator not found")
+    endif()
+    if(WIN32 AND NOT RHI_DXC)
+        message(FATAL_ERROR "RHI_REQUIRE_SHADER_TOOLS=ON: dxc not found")
+    endif()
+endif()
 
 set(RHI_SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${RHI_SHADER_OUTPUT_DIR}")

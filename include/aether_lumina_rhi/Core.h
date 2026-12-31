@@ -121,7 +121,7 @@ public:
     Expected() noexcept = default;
     Expected(T value) noexcept : value_(std::move(value)) {}
     Expected(Unexpected u) noexcept : error_(u.error) {}
-    
+
     template <class U, class = std::enable_if_t<std::is_convertible_v<U, T> && !std::is_same_v<std::decay_t<U>, Unexpected>>>
     Expected(U&& value) noexcept : value_(std::forward<U>(value)) {}
 

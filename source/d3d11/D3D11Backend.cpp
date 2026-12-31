@@ -55,10 +55,10 @@ DXGI_FORMAT toDxgi(Format format) noexcept {
 class D3D11Buffer final : public IBuffer {
 public:
     D3D11Buffer(const BufferDesc& desc, ComPtr<ID3D11Buffer> resource,
-                mem::SubAllocation placement, bool placed, uint64_t committedSize,
+                mem::SubAllocation placement, bool placed,
                 D3D11Memory* mem, std::shared_ptr<mem::ISubAllocator> allocator)
         : desc_(desc), resource_(std::move(resource)), placement_(placement),
-          placed_(placed), committedSize_(committedSize), mem_(mem),
+          placed_(placed), mem_(mem),
           allocator_(std::move(allocator)) {}
     ~D3D11Buffer() override {
         if (mapped_) { mapped_ = nullptr; }
@@ -95,7 +95,7 @@ private:
     void* mapped_ = nullptr;
     mem::SubAllocation placement_{};
     bool placed_ = false;
-    uint64_t committedSize_ = 0;
+
     D3D11Memory* mem_ = nullptr;
     std::shared_ptr<mem::ISubAllocator> allocator_;
 };
@@ -268,11 +268,11 @@ public:
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance) noexcept override {
         ctx_->DrawIndexedInstanced(indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
     }
-    void drawIndirect(IBuffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride) noexcept override {
+    void drawIndirect(IBuffer* buffer, uint64_t offset, uint32_t /*drawCount*/, uint32_t /*stride*/) noexcept override {
         auto* b = static_cast<D3D11Buffer*>(buffer);
         ctx_->DrawInstancedIndirect(b->resource(), (UINT)offset);
     }
-    void drawIndexedIndirect(IBuffer* buffer, uint64_t offset, uint32_t drawCount, uint32_t stride) noexcept override {
+    void drawIndexedIndirect(IBuffer* buffer, uint64_t offset, uint32_t /*drawCount*/, uint32_t /*stride*/) noexcept override {
         auto* b = static_cast<D3D11Buffer*>(buffer);
         ctx_->DrawIndexedInstancedIndirect(b->resource(), (UINT)offset);
     }
@@ -307,8 +307,8 @@ private:
 class D3D11Device final : public IDevice {
 public:
     D3D11Device(ComPtr<ID3D11Device> device, ComPtr<ID3D11DeviceContext> ctx,
-                D3D11Memory* mem, IAdapter* adapter)
-        : device_(std::move(device)), ctx_(std::move(ctx)), mem_(mem), adapter_(adapter) {
+                D3D11Memory* mem)
+        : device_(std::move(device)), ctx_(std::move(ctx)), mem_(mem) {
         // D3D11 constant buffers are limited to 64KB and SetConstantBuffers
         // takes no offset, so uniform buffers use dedicated allocations.
         // Use modest block sizes so multiple sub-allocated blocks can coexist
@@ -360,7 +360,7 @@ public:
             committed = desc.size;
             allocator_->track(mem::TrackedKind::General, committed);
         }
-        auto buf = std::make_shared<D3D11Buffer>(desc, resource, placement, placed, committed, m, allocator_);
+        auto buf = std::make_shared<D3D11Buffer>(desc, resource, placement, placed, m, allocator_);
         if (desc.initialData && resource) {
             if (desc.memory != MemoryUsage::GpuOnly) {
                 D3D11_MAPPED_SUBRESOURCE ms{};
@@ -583,7 +583,6 @@ private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
     D3D11Memory* mem_ = nullptr;
-    IAdapter* adapter_ = nullptr;
     std::shared_ptr<mem::ISubAllocator> allocator_;
     DeviceInfo info_{};
     std::shared_ptr<IQueue> queue_;
@@ -595,7 +594,7 @@ private:
 
 class D3D11Queue final : public IQueue {
 public:
-    D3D11Queue(D3D11Device* device, ID3D11DeviceContext* ctx) : device_(device), ctx_(ctx) {}
+    D3D11Queue(ID3D11DeviceContext* ctx) : ctx_(ctx) {}
     QueueType type() const noexcept override { return QueueType::Graphics; }
     uint32_t familyIndex() const noexcept override { return 0; }
     void submit(const SubmitDesc& desc) noexcept override {
@@ -607,7 +606,6 @@ public:
     void waitIdle() noexcept override { ctx_->Flush(); }
     void* nativeHandle() const noexcept override { return ctx_; }
 private:
-    D3D11Device* device_ = nullptr;
     ID3D11DeviceContext* ctx_ = nullptr;
 };
 
@@ -637,7 +635,7 @@ public:
     Backend backend() const noexcept override { return Backend::D3D11; }
     const char* backendName() const noexcept override { return "D3D11"; }
     std::vector<AdapterPtr> enumerateAdapters() override { return adapters_; }
-    DevicePtr createDevice(const DeviceDesc& desc) override {
+    DevicePtr createDevice(const DeviceDesc& /*desc*/) override {
         D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11DeviceContext> ctx;
@@ -651,8 +649,8 @@ public:
         }
         if (FAILED(hr)) return nullptr;
         auto mem = new D3D11Memory(device.Get(), adapter_.Get());
-        auto d = std::make_shared<D3D11Device>(device, ctx, mem, adapters_.empty() ? nullptr : adapters_[0].get());
-        auto q = std::make_shared<D3D11Queue>(d.get(), ctx.Get());
+        auto d = std::make_shared<D3D11Device>(device, ctx, mem);
+        auto q = std::make_shared<D3D11Queue>(ctx.Get());
         d->setQueue(q);
         return d;
     }

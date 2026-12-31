@@ -187,7 +187,7 @@ withSimpleRenderPass(cmd, pass.get(), framebuffer.get(), area, clearColors,
 - OpenGL ES：Linux `libEGL.so.1` / Android 系统 libEGL，运行时 `dlopen`，库不 link 新依赖。Windows 不提供 GLES。CI 不强制（需平台 EGL）。
 - Android：用 `cmake/Toolchain-android.cmake` + Android NDK 交叉编译，见 `android/` 目录。
 
-每次 push / pull request 自动执行 `cmake 配置 → 构建 → ctest`，`test_core` 与 `test_render` 必须 0 failure。发版通过 push tag `vX.Y.Z` 触发（CI 自动创建 Release，不直接调用 Releases API）。
+每次 push / pull request 自动执行严格校验：仓库对象格式与提交签名、文本与工作流静态检查、源码着色器编译、`/WX` 与 `-Werror` 编译、`ctest` 与断言数量/像素回读验证；任何失败都会阻断合并。push 带签名的 tag `vX.Y.Z` 时触发发版。
 
 ## 运行示例
 

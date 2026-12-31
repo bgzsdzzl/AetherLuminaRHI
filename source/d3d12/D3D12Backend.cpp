@@ -44,8 +44,7 @@ namespace {
 // ---------------------------------------------------------------------------
 class DescriptorHeap {
 public:
-    DescriptorHeap(ID3D12Device2* device, D3D12_DESCRIPTOR_HEAP_TYPE type, uint32_t count)
-        : type_(type) {
+    DescriptorHeap(ID3D12Device2* device, D3D12_DESCRIPTOR_HEAP_TYPE type, uint32_t count) {
         D3D12_DESCRIPTOR_HEAP_DESC desc{};
         desc.Type = type;
         desc.NumDescriptors = count;
@@ -90,7 +89,6 @@ public:
 
 private:
     ComPtr<ID3D12DescriptorHeap> heap_;
-    D3D12_DESCRIPTOR_HEAP_TYPE type_;
     D3D12_CPU_DESCRIPTOR_HANDLE cpuBase_{};
     D3D12_GPU_DESCRIPTOR_HANDLE gpuBase_{};
     uint32_t increment_ = 0;
@@ -2283,7 +2281,7 @@ public:
             if (SUCCEEDED(state_->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&tempFence)))) {
                 UINT64 freq = 0;
                 if (SUCCEEDED(state_->directQueue->GetTimestampFrequency(&freq))) {
-                    state_->timestampPeriodNanos = 1'000'000'000.0 / static_cast<double>(freq);
+                    state_->timestampPeriodNanos = static_cast<float>(1'000'000'000.0 / static_cast<double>(freq));
                 }
             }
         }
@@ -2461,8 +2459,8 @@ public:
         resourceDesc.Alignment = 0;
         resourceDesc.Width = desc.extent.width;
         resourceDesc.Height = desc.extent.height;
-        resourceDesc.DepthOrArraySize = desc.arrayLayers;
-        resourceDesc.MipLevels = desc.mipLevels;
+        resourceDesc.DepthOrArraySize = static_cast<UINT16>(desc.arrayLayers);
+        resourceDesc.MipLevels = static_cast<UINT16>(desc.mipLevels);
         resourceDesc.Format = toDxgi(desc.format);
         resourceDesc.SampleDesc.Count = static_cast<UINT>(desc.samples);
         resourceDesc.SampleDesc.Quality = 0;
@@ -2656,7 +2654,10 @@ public:
         }
 
         // Write source to a temp file.
-        std::string tempSrc = std::string(getenv("TEMP") ? getenv("TEMP") : "C:\\Temp") +
+        char tempDir[MAX_PATH * 2]{};
+        const DWORD tempLen = GetEnvironmentVariableA("TEMP", tempDir, MAX_PATH * 2);
+        const std::string tempRoot = tempLen > 0 ? std::string(tempDir) : "C:\\Temp";
+        std::string tempSrc = tempRoot +
                               "\\rhi_shader_" + std::to_string(std::hash<std::string>{}(source)) + ".hlsl";
         {
             std::ofstream out(tempSrc, std::ios::binary);
@@ -2664,7 +2665,7 @@ public:
             out.close();
         }
 
-        std::string tempOut = std::string(getenv("TEMP") ? getenv("TEMP") : "C:\\Temp") +
+        std::string tempOut = tempRoot +
                               "\\rhi_out_" + std::to_string(std::hash<std::string>{}(tempSrc)) + ".dxil";
 
         std::string args = "-T " + std::string(profile) +
@@ -2909,7 +2910,7 @@ public:
         psoDesc.SampleDesc.Count = 1;
         psoDesc.SampleMask = UINT_MAX;
         psoDesc.PrimitiveTopologyType = topologyType(desc.topology);
-        
+
         // Manual initialization instead of CD3DX12_RASTERIZER_DESC
         psoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         psoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
@@ -2924,7 +2925,7 @@ public:
         psoDesc.RasterizerState.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
         psoDesc.RasterizerState.CullMode = toD3d12(desc.rasterization.cullMode);
         psoDesc.RasterizerState.FillMode = toD3d12(desc.rasterization.fillMode);
-        
+
         // Manual initialization instead of CD3DX12_DEPTH_STENCIL_DESC
         psoDesc.DepthStencilState.DepthEnable = FALSE;
         psoDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
@@ -2940,7 +2941,7 @@ public:
         psoDesc.DepthStencilState.DepthEnable = desc.depthStencil.depthTestEnable;
         psoDesc.DepthStencilState.DepthWriteMask = desc.depthStencil.depthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
         psoDesc.DepthStencilState.DepthFunc = toD3d12(desc.depthStencil.depthCompareOp);
-        
+
         // Manual initialization instead of CD3DX12_BLEND_DESC
         psoDesc.BlendState.AlphaToCoverageEnable = FALSE;
         psoDesc.BlendState.IndependentBlendEnable = FALSE;
@@ -3123,9 +3124,11 @@ public:
         for (const auto& group : desc.groups) {
             std::wstring name;
             if (group.name && *group.name) {
-                size_t len = std::mbstowcs(nullptr, group.name, 0);
-                name.resize(len);
-                std::mbstowcs(name.data(), group.name, len + 1);
+                const int wideLen = MultiByteToWideChar(CP_UTF8, 0, group.name, -1, nullptr, 0);
+                if (wideLen > 1) {
+                    name.resize(static_cast<size_t>(wideLen - 1));
+                    MultiByteToWideChar(CP_UTF8, 0, group.name, -1, name.data(), wideLen);
+                }
             } else {
                 name = L"Group" + std::to_wstring(groupNames.size());
             }
@@ -3461,8 +3464,8 @@ public:
                 resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
                 resourceDesc.Width = td.extent.width;
                 resourceDesc.Height = td.extent.height;
-                resourceDesc.DepthOrArraySize = td.arrayLayers;
-                resourceDesc.MipLevels = td.mipLevels;
+                resourceDesc.DepthOrArraySize = static_cast<UINT16>(td.arrayLayers);
+                resourceDesc.MipLevels = static_cast<UINT16>(td.mipLevels);
                 resourceDesc.Format = toDxgi(td.format);
                 resourceDesc.SampleDesc.Count = static_cast<UINT>(td.samples);
                 resourceDesc.SampleDesc.Quality = 0;

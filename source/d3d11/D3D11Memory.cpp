@@ -31,7 +31,7 @@ D3D11Memory::D3D11Memory(ID3D11Device* device, IDXGIAdapter* adapter) : device_(
 D3D11Memory::~D3D11Memory() = default;
 
 void* D3D11Memory::createHeap(uint64_t size, uint32_t type) {
-    if (size == 0 || type > 2) return nullptr;
+    if (size == 0 || size > UINT32_MAX || type > 2) return nullptr;
 
     D3D11_USAGE usage = type == 1 ? D3D11_USAGE_DYNAMIC
                     : type == 2 ? D3D11_USAGE_STAGING
@@ -54,7 +54,7 @@ void* D3D11Memory::createHeap(uint64_t size, uint32_t type) {
     const UINT misc = 0;
 
     D3D11_BUFFER_DESC desc{};
-    desc.ByteWidth = static_cast<UINT64>(size);
+    desc.ByteWidth = static_cast<UINT>(size);
     desc.Usage = usage;
     desc.BindFlags = bindFlags;
     desc.CPUAccessFlags = cpuAccess;
