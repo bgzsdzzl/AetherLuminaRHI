@@ -265,7 +265,7 @@ public:
     Expected<AcquireResult> acquireNextImage(ISemaphore*, IFence*) noexcept override {
         AcquireResult r{}; r.imageIndex = current_; return r;
     }
-    void present(uint32_t imageIndex, std::span<ISemaphore* const>) noexcept override {
+    void present(uint32_t /*imageIndex*/, std::span<ISemaphore* const>) noexcept override {
         sc_->Present(1, 0);
         current_ = (current_ + 1) % (count_ ? count_ : 1);
     }
