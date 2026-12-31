@@ -13,7 +13,7 @@ fail() { echo "TEST VERIFICATION FAILED: $*" >&2; cat "$log" >&2; exit 1; }
 
 ctest --test-dir "$build_dir" -V --no-tests=error > "$log" 2>&1 || fail "ctest returned non-zero"
 
-grep -q "100% tests passed, 0 tests failed out of 2" "$log" || fail "expected 2/2 passing tests"
+grep -Eq '100% tests passed(, 0 tests failed)? out of 2' "$log" || fail "expected 2/2 passing tests"
 if grep -qE '\*\*\*(Not Run|Failed|Timeout)' "$log"; then
     fail "a test was not run, failed or timed out"
 fi
