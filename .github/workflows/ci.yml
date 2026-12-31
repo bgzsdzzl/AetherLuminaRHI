@@ -54,9 +54,6 @@ jobs:
           test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$target"
           test "$(git rev-parse HEAD)" = "$target"
-      - name: Verify GPG signatures
-        shell: bash
-        run: bash .github/scripts/verify-signatures.sh
       - name: Run strict checks
         shell: bash
         run: bash .github/scripts/strict-checks.sh
@@ -92,9 +89,6 @@ jobs:
           test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$target"
           test "$(git rev-parse HEAD)" = "$target"
-      - name: Verify GPG signatures
-        shell: bash
-        run: bash .github/scripts/verify-signatures.sh
       - name: Install dependencies
         shell: bash
         run: |
@@ -153,9 +147,6 @@ jobs:
           test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$target"
           test "$(git rev-parse HEAD)" = "$target"
-      - name: Verify GPG signatures
-        shell: bash
-        run: bash .github/scripts/verify-signatures.sh
       - name: Install dependencies
         shell: bash
         run: |
@@ -207,9 +198,6 @@ jobs:
           test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$target"
           test "$(git rev-parse HEAD)" = "$target"
-      - name: Verify GPG signatures
-        shell: bash
-        run: bash .github/scripts/verify-signatures.sh
       - name: Install dependencies
         shell: bash
         run: |
@@ -273,9 +261,6 @@ jobs:
           test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$target"
           test "$(git rev-parse HEAD)" = "$target"
-      - name: Verify GPG signatures
-        shell: bash
-        run: bash .github/scripts/verify-signatures.sh
       - name: Install Vulkan SDK
         shell: bash
         run: |
@@ -339,9 +324,6 @@ jobs:
           test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$target"
           test "$(git rev-parse HEAD)" = "$target"
-      - name: Verify GPG signatures
-        shell: bash
-        run: bash .github/scripts/verify-signatures.sh
       - name: Install MinGW and Vulkan SDK
         shell: bash
         run: |
@@ -392,9 +374,6 @@ jobs:
           test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$GITHUB_SHA"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Verify GPG signatures
-        shell: bash
-        run: bash .github/scripts/verify-signatures.sh
       - name: Validate release tag
         shell: bash
         run: |

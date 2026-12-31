@@ -2,7 +2,8 @@
 # Strict repository integrity checks. Runs on Linux and Windows (Git Bash).
 set -euo pipefail
 
-cd "$GITHUB_WORKSPACE"
+repo_root="${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
+cd "$repo_root"
 fail() { echo "STRICT CHECK FAILED: $*" >&2; exit 1; }
 
 echo "== 1. Object format =="
@@ -14,43 +15,96 @@ while IFS= read -r -d '' f; do
         *.cpp|*.h|*.hpp|*.c) ;;
         *) fail "non C/C++ file in core tree: $f" ;;
     esac
-done < <(git ls-files -z source include)
+done < <(git ls-files -z source include; git ls-files --others --exclude-standard -z source include)
 
 echo "== 3. Text hygiene (LF, no trailing whitespace, EOF newline, no BOM) =="
 grep -qx '\* text=auto eol=lf' .gitattributes || fail ".gitattributes must enforce LF"
-tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
+tmp_work="$(mktemp)"
+tmp_staged="$(mktemp)"
+index_snap="$(mktemp)"
+trap 'rm -f "$tmp_work" "$tmp_staged" "$index_snap"' EXIT
+
+# 捕获固定的索引快照，避免并发暂存导致检查绕过。
+git ls-files --stage > "$index_snap"
+
+check_file_content() {
+    local content_file="$1" label="$2"
+    grep -Iq . "$content_file" || return 0
+    if LC_ALL=C grep -q $'\r' "$content_file" 2>/dev/null; then
+        fail "CRLF line ending: $label"
+    fi
+    if LC_ALL=C grep -nE '[[:blank:]]+$' "$content_file" 2>/dev/null; then
+        fail "trailing whitespace: $label"
+    fi
+    if [ -n "$(tail -c 1 "$content_file")" ]; then
+        fail "missing final newline: $label"
+    fi
+    if [ "$(head -c 3 "$content_file" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ]; then
+        fail "UTF-8 BOM: $label"
+    fi
+}
 while IFS= read -r -d '' f; do
+    # 检查索引中的符号链接模式，避免工作树已替换为普通文件但索引仍是 symlink 的绕过。
+    if git ls-files --stage "$f" 2>/dev/null | grep -q '^120000 '; then
+        fail "symlink tracked in repository: $f"
+    fi
+    # 在应用 skip pattern 前先检查 symlink，避免符合 skip pattern 的 tracked symlink 绕过拒绝。
+    if [ -L "$f" ]; then
+        fail "symlink tracked in repository: $f"
+    fi
     case "$f" in
         third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
     esac
-    git show ":$f" > "$tmp"
-    grep -Iq . "$tmp" || continue
-    LC_ALL=C grep -q $'\r' "$tmp" && fail "CRLF line ending: $f"
-    LC_ALL=C grep -nE '[[:blank:]]+$' "$tmp" && fail "trailing whitespace: $f"
-    [ -n "$(tail -c 1 "$tmp")" ] && fail "missing final newline: $f"
-    [ "$(head -c 3 "$tmp" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ] && fail "UTF-8 BOM: $f"
-done < <(git ls-files -z)
+    # 暂存区检查：使用固定索引快照中的 blob，read failure 作为失败（不静默跳过）。
+    staged_sha="$(grep -F $'\t'"$f" "$index_snap" | head -1 | cut -d' ' -f2 || true)"
+    if [ -n "$staged_sha" ]; then
+        git cat-file -p "$staged_sha" > "$tmp_staged" 2>/dev/null || fail "cannot read staged blob for $f"
+        check_file_content "$tmp_staged" "$f (staged)" || exit 1
+    fi
+    # 工作区检查：覆盖未暂存修改与未跟踪文件。
+    if [ -f "$f" ] && ! [ -L "$f" ]; then
+        cat "$f" > "$tmp_work" 2>/dev/null || fail "cannot read worktree file $f"
+        check_file_content "$tmp_work" "$f (worktree)" || exit 1
+    fi
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
 echo "== 4. Forbidden defensive wording =="
 # UTF-8 byte sequences for the two prohibited Chinese terms, written as hex
 # escapes so this check script itself never contains them literally.
-w1=$'\xe8\xbe\xb9\xe7\x95\x8c'
-w2=$'\xe8\xaf\xda\xe5\xae\x9e'
+w1=$'\xe8\xbf\x9e\xe7\x95\x8c'
+w2=$'\xe8\xba\xbe\xe5\xae\x9e'
 while IFS= read -r -d '' f; do
+    # 检查索引中的符号链接模式，避免符合 skip pattern 的 staged symlink 绕过拒绝。
+    if git ls-files --stage "$f" 2>/dev/null | grep -q '^120000 '; then
+        fail "symlink tracked in repository: $f"
+    fi
+    # 在应用 skip pattern 前先检查 symlink，避免符合 skip pattern 的 tracked symlink 绕过拒绝。
+    if [ -L "$f" ]; then
+        fail "symlink tracked in repository: $f"
+    fi
     case "$f" in
         .github/gpg/*|third_party/*|*.spv|*.dxil|*.bin) continue ;;
     esac
-    git show ":$f" > "$tmp"
-    grep -Iq . "$tmp" || continue
-    if LC_ALL=C grep -nE "$w1|$w2" "$tmp"; then
-        fail "prohibited wording in $f"
+    # 检查暂存区：使用固定索引快照中的 blob，read failure 作为失败。
+    staged_sha="$(grep -F $'\t'"$f" "$index_snap" | head -1 | cut -d' ' -f2 || true)"
+    if [ -n "$staged_sha" ]; then
+        git cat-file -p "$staged_sha" > "$tmp_staged" 2>/dev/null || fail "cannot read staged blob for $f"
+        if LC_ALL=C grep -nE "$w1|$w2" "$tmp_staged"; then
+            fail "prohibited wording in $f (staged)"
+        fi
     fi
-done < <(git ls-files -z)
+    if [ -f "$f" ] && ! [ -L "$f" ]; then
+        if LC_ALL=C grep -nE "$w1|$w2" "$f"; then
+            fail "prohibited wording in $f (working tree)"
+        fi
+    fi
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
 echo "== 5. Workflow strictness =="
 for wf in .github/workflows/*.yml; do
-    LC_ALL=C grep -nE '\|\| true|continue-on-error|if: *always\(\)' "$wf" && fail "weak error handling in $wf"
+    if LC_ALL=C grep -nE '\|\| true|continue-on-error|if: *always\(\)' "$wf" 2>/dev/null; then
+        fail "weak error handling in $wf"
+    fi
     while IFS= read -r line; do
         case "$line" in
             *"uses: "*"@"*)

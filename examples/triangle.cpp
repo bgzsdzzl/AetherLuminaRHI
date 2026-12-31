@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
     InstanceDesc instanceDesc{};
     instanceDesc.enableValidation = true;
     instanceDesc.preferredBackend = (argc > 2 && std::strcmp(argv[2], "d3d12") == 0)
-        ? Backend::D3D12 : Backend::Vulkan;
+        ? Backend::D3D12 : (argc > 2 && std::strcmp(argv[2], "opengl") == 0 ? Backend::OpenGL : Backend::Vulkan);
     auto instanceResult = createInstance(instanceDesc);
     if (!instanceResult) {
         std::fprintf(stderr, "Failed to create instance: %s\n", errorToString(instanceResult.error()));
@@ -166,23 +166,51 @@ int main(int argc, char** argv) {
     }
 
     const bool useD3D12 = instanceDesc.preferredBackend == Backend::D3D12;
-    const char* vertexFile = useD3D12 ? "shaders/d3d12_triangle_vs.dxil" : "shaders/triangle.vert.spv";
-    const char* fragmentFile = useD3D12 ? "shaders/d3d12_triangle_ps.dxil" : "shaders/triangle.frag.spv";
+    const bool useOpenGL = instanceDesc.preferredBackend == Backend::OpenGL;
+    const char* vertexFile = useD3D12 ? "shaders/d3d12_triangle_vs.dxil"
+        : useOpenGL ? "shaders/triangle.vert" : "shaders/triangle.vert.spv";
+    const char* fragmentFile = useD3D12 ? "shaders/d3d12_triangle_ps.dxil"
+        : useOpenGL ? "shaders/triangle.frag" : "shaders/triangle.frag.spv";
     auto vertexBytes = readFile(vertexFile);
     auto fragmentBytes = readFile(fragmentFile);
     if (vertexBytes.empty() || fragmentBytes.empty()) {
         auto buildPath = [&](const char* name) { return std::string(shaderDir) + "/" + name; };
-        vertexBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_vs.dxil" : "triangle.vert.spv").c_str());
-        fragmentBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_ps.dxil" : "triangle.frag.spv").c_str());
+        vertexBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_vs.dxil"
+            : useOpenGL ? "triangle.vert" : "triangle.vert.spv").c_str());
+        fragmentBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_ps.dxil"
+            : useOpenGL ? "triangle.frag" : "triangle.frag.spv").c_str());
     }
     if (vertexBytes.empty() || fragmentBytes.empty()) {
-        std::fprintf(stderr, "Missing compiled shaders; run the shader build step first\n");
+        std::fprintf(stderr, "Missing shaders; run the shader build step first\n");
         return 1;
     }
 
-    ShaderDesc vsDesc{vertexBytes.data(), vertexBytes.size(), ShaderStage::Vertex, "main"};
-    ShaderDesc fsDesc{fragmentBytes.data(), fragmentBytes.size(), ShaderStage::Fragment, "main"};
+    ShaderDesc vsDesc{};
+    vsDesc.stage = ShaderStage::Vertex;
+    vsDesc.entryPoint = "main";
+    if (useOpenGL) {
+        vsDesc.language = ShaderLanguage::GLSL;
+        vsDesc.source = reinterpret_cast<const char*>(vertexBytes.data());
+        vsDesc.sourceSize = vertexBytes.size();
+    } else {
+        vsDesc.code = vertexBytes.data();
+        vsDesc.codeSize = vertexBytes.size();
+        vsDesc.language = useD3D12 ? ShaderLanguage::DXIL : ShaderLanguage::SPIRV;
+    }
     auto vs = device->createShader(vsDesc).valueOr(nullptr);
+
+    ShaderDesc fsDesc{};
+    fsDesc.stage = ShaderStage::Fragment;
+    fsDesc.entryPoint = "main";
+    if (useOpenGL) {
+        fsDesc.language = ShaderLanguage::GLSL;
+        fsDesc.source = reinterpret_cast<const char*>(fragmentBytes.data());
+        fsDesc.sourceSize = fragmentBytes.size();
+    } else {
+        fsDesc.code = fragmentBytes.data();
+        fsDesc.codeSize = fragmentBytes.size();
+        fsDesc.language = useD3D12 ? ShaderLanguage::DXIL : ShaderLanguage::SPIRV;
+    }
     auto fs = device->createShader(fsDesc).valueOr(nullptr);
 
     const Extent2D extent = swapchain->extent();
