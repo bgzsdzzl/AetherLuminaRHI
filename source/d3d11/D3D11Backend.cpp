@@ -223,7 +223,19 @@ public:
     void end() noexcept override { recording_ = false; }
     bool isRecording() const noexcept override { return recording_; }
     void reset() noexcept override {}
-    void beginRenderPass(IRenderPass*, IFramebuffer*, const Rect2D&, std::span<const Color4f>, float, uint32_t) noexcept override {}
+    void beginRenderPass(IRenderPass*, IFramebuffer* fb, const Rect2D&, std::span<const Color4f> clearColors, float, uint32_t) noexcept override {
+        auto* f = static_cast<IFramebuffer*>(fb);
+        auto* rtvs = static_cast<std::vector<ID3D11RenderTargetView*>*>(f->nativeHandle());
+        ID3D11DepthStencilView* dsv = nullptr;
+        // nativeHandle stores rtv vector; dsv not stored separately - skip for now
+        if (rtvs && !rtvs->empty()) {
+            ctx_->OMSetRenderTargets((UINT)rtvs->size(), rtvs->data(), dsv);
+        }
+        for (size_t i = 0; i < clearColors.size() && rtvs && i < rtvs->size(); ++i) {
+            float c[4] = { clearColors[i].r, clearColors[i].g, clearColors[i].b, clearColors[i].a };
+            ctx_->ClearRenderTargetView((*rtvs)[i], c);
+        }
+    }
     void nextSubpass() noexcept override {}
     void endRenderPass() noexcept override {}
     void bindPipeline(IPipeline* pipeline) noexcept override {
@@ -495,12 +507,36 @@ public:
         return std::make_shared<RP>(desc);
     }
     Expected<FramebufferPtr> createFramebuffer(const FramebufferDesc& desc) override {
+        std::vector<ComPtr<ID3D11RenderTargetView>> rtvs;
+        ComPtr<ID3D11DepthStencilView> dsv;
+        for (auto* v : desc.colorAttachments) {
+            auto* tv = static_cast<D3D11TextureView*>(v);
+            if (tv && tv->rtv()) { ComPtr<ID3D11RenderTargetView> r(tv->rtv()); rtvs.push_back(r); }
+            else if (tv) {
+                auto* t = static_cast<D3D11Texture*>(tv->texture());
+                ComPtr<ID3D11RenderTargetView> r;
+                device_->CreateRenderTargetView(t->tex(), nullptr, &r);
+                rtvs.push_back(r);
+            }
+        }
+        if (desc.depthAttachment) {
+            auto* tv = static_cast<D3D11TextureView*>(desc.depthAttachment);
+            if (tv && tv->dsv()) { ComPtr<ID3D11DepthStencilView> d(tv->dsv()); dsv = d; }
+        }
+        auto rtvVec = new std::vector<ID3D11RenderTargetView*>();
+        for (auto& r : rtvs) { r->AddRef(); rtvVec->push_back(r.Get()); }
+        ID3D11DepthStencilView* dsvPtr = nullptr;
+        if (dsv) { dsv->AddRef(); dsvPtr = dsv.Get(); }
         struct FB : IFramebuffer {
-            FramebufferDesc d; FB(const FramebufferDesc& x):d(x){}
+            FramebufferDesc d; std::vector<ID3D11RenderTargetView*>* r; ID3D11DepthStencilView* ds;
+            FB(const FramebufferDesc& x, std::vector<ID3D11RenderTargetView*>* rv, ID3D11DepthStencilView* dsvv)
+                : d(x), r(rv), ds(dsvv) {}
+            ~FB() { if (r) { for (auto* x : *r) if (x) x->Release(); delete r; } if (ds) ds->Release(); }
             const FramebufferDesc& desc() const noexcept override { return d; }
-            void* nativeHandle() const noexcept override { return nullptr; }
+            void* nativeHandle() const noexcept override { return r; }
+            ID3D11DepthStencilView* depthView() const { return ds; }
         };
-        return std::make_shared<FB>(desc);
+        return std::make_shared<FB>(desc, rtvVec, dsvPtr);
     }
     Expected<PipelinePtr> createGraphicsPipeline(const GraphicsPipelineDesc& desc) override {
         const D3D11Shader* vs = static_cast<const D3D11Shader*>(desc.shaders[0].shader);
