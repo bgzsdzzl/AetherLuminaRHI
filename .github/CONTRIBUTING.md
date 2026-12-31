@@ -117,7 +117,7 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 | Windows MinGW (-Werror) | Windows | 构建 + `ctest` | 是 |
 | 共享库 + install + C ABI 冒烟 | Linux | 安装/消费者构建 | 是 |
 | OpenGL ES / Android | Android VM/实机 + NDK | 交叉编译 + 运行测试 | 否（手动/发布前） |
-| 标签签名与 Release | tag | `verify-signatures.sh` + Release 工作流 | 是 |
+| 标签签名与 Release | tag | Release 工作流 | 是 |
 
 ## 行为准则
 
