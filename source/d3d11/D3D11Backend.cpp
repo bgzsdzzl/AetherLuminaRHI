@@ -292,7 +292,31 @@ public:
         }
     }
     void copyBufferToImage(IBuffer*, ITexture*, ImageLayout, std::span<const BufferImageCopy>) noexcept override {}
-    void copyImageToBuffer(ITexture*, ImageLayout, IBuffer*, std::span<const BufferImageCopy>) noexcept override {}
+    void copyImageToBuffer(ITexture* src, ImageLayout, IBuffer* dst, std::span<const BufferImageCopy> regions) noexcept override {
+    auto* t = static_cast<D3D11Texture*>(src);
+    auto* b = static_cast<D3D11Buffer*>(dst);
+    for (auto& r : regions) {
+        // staging texture
+        D3D11_TEXTURE2D_DESC sd{};
+        sd.Width = t->desc().extent.width; sd.Height = t->desc().extent.height;
+        sd.MipLevels = 1; sd.ArraySize = 1;
+        sd.Format = toDxgi(t->desc().format);
+        sd.SampleDesc.Count = 1;
+        sd.Usage = D3D11_USAGE_STAGING;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        ComPtr<ID3D11Device> dev; ctx_->GetDevice(&dev);
+if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) continue;
+        ctx_->CopyResource(staging.Get(), t->tex());
+        D3D11_MAPPED_SUBRESOURCE ms{};
+        if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
+            void* dstPtr = b->map();
+            if (dstPtr) memcpy(dstPtr, ms.pData, r.bufferRowLength ? r.bufferRowLength : (size_t)t->desc().extent.width * t->desc().extent.height * 4);
+            b->unmap();
+            ctx_->Unmap(staging.Get(), 0);
+        }
+    }
+}
     void pipelineBarrier(std::span<const TextureBarrier>, std::span<const BufferBarrier>) noexcept override {}
     void writeTimestamp(IQueryPool*, uint32_t) noexcept override {}
     void resetQueryPool(IQueryPool*, uint32_t, uint32_t) noexcept override {}
