@@ -26,10 +26,18 @@ trap 'rm -f "$tmp_work" "$tmp_staged"' EXIT
 check_file_content() {
     local content_file="$1" label="$2"
     grep -Iq . "$content_file" || return 0
-    LC_ALL=C grep -q $'\r' "$content_file" && fail "CRLF line ending: $label"
-    LC_ALL=C grep -nE '[[:blank:]]+$' "$content_file" && fail "trailing whitespace: $label"
-    [ -n "$(tail -c 1 "$content_file")" ] && fail "missing final newline: $label"
-    [ "$(head -c 3 "$content_file" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ] && fail "UTF-8 BOM: $label"
+    if LC_ALL=C grep -q $'\r' "$content_file" 2>/dev/null; then
+        fail "CRLF line ending: $label"
+    fi
+    if LC_ALL=C grep -nE '[[:blank:]]+$' "$content_file" 2>/dev/null; then
+        fail "trailing whitespace: $label"
+    fi
+    if [ -n "$(tail -c 1 "$content_file")" ]; then
+        fail "missing final newline: $label"
+    fi
+    if [ "$(head -c 3 "$content_file" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ]; then
+        fail "UTF-8 BOM: $label"
+    fi
 }
 while IFS= read -r -d '' f; do
     case "$f" in
@@ -74,7 +82,9 @@ done < <(git ls-files -z)
 
 echo "== 5. Workflow strictness =="
 for wf in .github/workflows/*.yml; do
-    LC_ALL=C grep -nE '\|\| true|continue-on-error|if: *always\(\)' "$wf" && fail "weak error handling in $wf"
+    if LC_ALL=C grep -nE '\|\| true|continue-on-error|if: *always\(\)' "$wf" 2>/dev/null; then
+        fail "weak error handling in $wf"
+    fi
     while IFS= read -r line; do
         case "$line" in
             *"uses: "*"@"*)
