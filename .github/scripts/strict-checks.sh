@@ -40,23 +40,27 @@ check_file_content() {
     fi
 }
 while IFS= read -r -d '' f; do
-    case "$f" in
-        third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
-    esac
-    # 拒绝符号链接：避免读取指向无界数据源的链接耗尽 runner 磁盘。
+    # 检查索引中的符号链接模式，避免工作树已替换为普通文件但索引仍是 symlink 的绕过。
+    if git ls-files --stage "$f" 2>/dev/null | grep -q '^120000 '; then
+        fail "symlink tracked in repository: $f"
+    fi
+    # 在应用 skip pattern 前先检查 symlink，避免符合 skip pattern 的 tracked symlink 绕过拒绝。
     if [ -L "$f" ]; then
         fail "symlink tracked in repository: $f"
     fi
-    # 工作区检查：覆盖未暂存修改与未跟踪文件。
-    if [ -f "$f" ] && ! [ -L "$f" ]; then
-        cat "$f" > "$tmp_work" || continue
-        check_file_content "$tmp_work" "$f (worktree)" || exit 1
-    fi
-    # 暂存区检查：覆盖部分暂存导致暂存区与工作区不一致时的卫生问题。
+    case "$f" in
+        third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
+    esac
+    # 暂存区检查：始终执行，不因工作区读失败而跳过。
     if git show ":$f" > "$tmp_staged" 2>/dev/null; then
         check_file_content "$tmp_staged" "$f (staged)" || exit 1
     fi
-done < <(git ls-files -z)
+    # 工作区检查：覆盖未暂存修改与未跟踪文件。
+    if [ -f "$f" ] && ! [ -L "$f" ]; then
+        cat "$f" > "$tmp_work" || true
+        check_file_content "$tmp_work" "$f (worktree)" || exit 1
+    fi
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
 echo "== 4. Forbidden defensive wording =="
 # UTF-8 byte sequences for the two prohibited Chinese terms, written as hex
@@ -64,10 +68,18 @@ echo "== 4. Forbidden defensive wording =="
 w1=$'\xe8\xbe\xb9\xe7\x95\x8c'
 w2=$'\xe8\xaf\xda\xe5\xae\x9e'
 while IFS= read -r -d '' f; do
+    # 检查索引中的符号链接模式，避免符合 skip pattern 的 staged symlink 绕过拒绝。
+    if git ls-files --stage "$f" 2>/dev/null | grep -q '^120000 '; then
+        fail "symlink tracked in repository: $f"
+    fi
+    # 在应用 skip pattern 前先检查 symlink，避免符合 skip pattern 的 tracked symlink 绕过拒绝。
+    if [ -L "$f" ]; then
+        fail "symlink tracked in repository: $f"
+    fi
     case "$f" in
         .github/gpg/*|third_party/*|*.spv|*.dxil|*.bin) continue ;;
     esac
-    # 检查暂存区（即将被提交的内容）与工作区，避免未暂存的违规措辞被遗漏。
+    # 检查暂存区（即将被提交的内容），工作区读失败不得导致 staged 检查被跳过。
     if git show ":$f" > "$tmp_staged" 2>/dev/null; then
         if LC_ALL=C grep -nE "$w1|$w2" "$tmp_staged"; then
             fail "prohibited wording in $f (staged)"
@@ -78,7 +90,7 @@ while IFS= read -r -d '' f; do
             fail "prohibited wording in $f (working tree)"
         fi
     fi
-done < <(git ls-files -z)
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
 echo "== 5. Workflow strictness =="
 for wf in .github/workflows/*.yml; do

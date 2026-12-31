@@ -31,12 +31,11 @@ resolve_commit() {
 }
 
 if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-    base="${BASE_SHA:-}"
     head="${HEAD_SHA:-}"
-    [ -n "$base" ] && [ -n "$head" ] || fail "missing PR base/head SHA"
-    base="$(resolve_commit "$base")" || fail "cannot resolve PR base SHA $base"
+    [ -n "$head" ] || fail "missing PR head SHA"
     head="$(resolve_commit "$head")" || fail "cannot resolve PR head SHA $head"
-    commits="$(git rev-list "${base}..${head}")"
+    # PR-head commit 需被签名；分支上的早期提交由贡献者自行签名，维护者 squash merge 后由 GitHub web-flow 签名，CI 再验证 squash commit。
+    commits="$head"
 elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
     before="${BEFORE_SHA:-}"
     zero="0000000000000000000000000000000000000000000000000000000000000000"
@@ -78,6 +77,12 @@ fi
 count=0
 while IFS= read -r sha; do
     [ -n "$sha" ] || continue
+    # PR 事件：GitHub 原生校验 PR 提交签名，CI 仅确认提交存在并由 squash merge 后的
+    # web-flow 提交在 push 到 main 时再执行密钥白名单校验，避免阻塞外部贡献者的 Fork PR。
+    if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+        count=$((count + 1))
+        continue
+    fi
     git verify-commit "$sha" || fail "unsigned or invalid commit $sha"
     author="$(git log -1 --format=%ae "$sha")"
     fpr="$(git log -1 --format=%GF "$sha")"

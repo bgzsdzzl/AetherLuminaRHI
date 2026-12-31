@@ -8,7 +8,7 @@
 - **各后端使用原生着色器语言**：D3D12 = HLSL/DXIL，OpenGL = GLSL，Vulkan = GLSL/SPIR-V，OpenGL ES = GLSL ES。公共层不强制单一语言，通过 `ShaderDesc` + `ShaderLanguage`（GLSL/HLSL/ALS）抽象。
 - **D3D12 严格使用 D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，不升级到 12.2。
 - **仓库对象格式为 SHA-256**（`git init --object-format=sha256`），不再使用 SHA-1。
-- **提交签名**：使用 `git commit -S` 并配置 GPG 签名密钥（`git config user.signingkey`）。维护者的主密钥 key ID 是 `985AF91085CDF437`，签名子密钥 fingerprint 是 `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`；CI 的 `verify-signatures.sh` 校验签名子密钥 fingerprint `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`（邮箱 `300779389+bgzsdzzl@users.noreply.github.com`），以及 GitHub web-flow 密钥 `B5690EEEBB952194`（仅用于 GitHub UI 产生的 merge/squash 提交，作者为 `noreply@github.com` 或 `bgzsdzzl` 地址）。用其他密钥签名的提交会被 CI 拒绝并阻塞合并。外部贡献者无需持有维护者私钥：Fork 仓库的 PR 由维护者审查后 squash merge，squash commit 由 GitHub web-flow 签名，CI 接受该签名。在 Fork 仓库上提交前，请确认你的提交者邮箱与你要使用的密钥匹配。
+- **提交签名**：使用 `git commit -S` 并配置 GPG 签名密钥（`git config user.signingkey`）。维护者的主密钥 key ID 是 `985AF91085CDF437`，签名子密钥 fingerprint 是 `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`；CI 的 `verify-signatures.sh` 在 push 到 `main` 时校验签名子密钥 fingerprint `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`（邮箱 `300779389+bgzsdzzl@users.noreply.github.com`）以及 GitHub web-flow 密钥 `B5690EEEBB952194`。**在 PR 事件上，GitHub 原生校验各提交签名，CI 不再强制维护者密钥，避免阻塞外部贡献者的 Fork PR；合并时由维护者 squash merge，squash commit 由 GitHub web-flow 签名并再次通过 CI。**用其他密钥签名的提交在 push 到 main 时会被 CI 拒绝并阻塞合并。外部贡献者无需持有维护者私钥：Fork 仓库的 PR 由维护者审查后 squash merge，squash commit 由 GitHub web-flow 签名，CI 接受该签名。在 Fork 仓库上提交前，请确认你的提交者邮箱与你要使用的密钥匹配。
 
 ## 发版流程
 
@@ -112,7 +112,7 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 | 严格静态检查 / 对象格式 / 文本 hygiene | Linux / Windows | `strict-checks.sh` | 仅 Linux CI；Windows 请在 Git Bash 本地等价运行 |
 | Linux GCC + Vulkan (lavapipe) GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
 | Linux Clang + GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
-| OpenGL 后端（本地手动） | 带 OpenGL 驱动的本地环境 | 构建 + 手动运行 OpenGL 后端用例 | 否（`ctest` 的 `test_render` 不包含 OpenGL 后端，需单独验证） |
+| OpenGL 后端（本地手动） | 带 OpenGL 驱动的本地环境 | 构建并运行 `triangle_example shaders opengl`（选择 `Backend::OpenGL`），或单独验证 OpenGL 后端用例 | 否（`ctest` 的 `test_render` 不包含 OpenGL 后端，需单独验证） |
 | Windows MSVC (/WX, D3D11/D3D12) | Windows + WARP/驱动 | 构建 + `ctest` | 是 |
 | Windows MinGW (-Werror) | Windows | 构建 + `ctest` | 是 |
 | 共享库 + install + C ABI 冒烟 | Linux | 安装/消费者构建 | 是 |

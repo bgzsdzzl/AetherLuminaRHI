@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
     InstanceDesc instanceDesc{};
     instanceDesc.enableValidation = true;
     instanceDesc.preferredBackend = (argc > 2 && std::strcmp(argv[2], "d3d12") == 0)
-        ? Backend::D3D12 : Backend::Vulkan;
+        ? Backend::D3D12 : (argc > 2 && std::strcmp(argv[2], "opengl") == 0 ? Backend::OpenGL : Backend::Vulkan);
     auto instanceResult = createInstance(instanceDesc);
     if (!instanceResult) {
         std::fprintf(stderr, "Failed to create instance: %s\n", errorToString(instanceResult.error()));
