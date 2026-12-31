@@ -2,7 +2,8 @@
 # Strict repository integrity checks. Runs on Linux and Windows (Git Bash).
 set -euo pipefail
 
-cd "$GITHUB_WORKSPACE"
+repo_root="${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
+cd "$repo_root"
 fail() { echo "STRICT CHECK FAILED: $*" >&2; exit 1; }
 
 echo "== 1. Object format =="

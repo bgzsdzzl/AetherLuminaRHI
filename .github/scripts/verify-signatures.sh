@@ -2,8 +2,16 @@
 # Verify SHA-256 object format, GPG signatures on every new commit, and release tags.
 set -euo pipefail
 
-cd "$GITHUB_WORKSPACE"
+repo_root="${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
+cd "$repo_root"
 fail() { echo "SIGNATURE VERIFICATION FAILED: $*" >&2; exit 1; }
+
+GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-local}"
+BASE_SHA="${BASE_SHA:-}"
+HEAD_SHA="${HEAD_SHA:-}"
+BEFORE_SHA="${BEFORE_SHA:-}"
+GITHUB_SHA="${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null)}"
+GITHUB_REF="${GITHUB_REF:-}"
 
 echo "== Repository object format =="
 fmt="$(git rev-parse --show-object-format)"

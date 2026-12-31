@@ -6,12 +6,12 @@
 
 - [ ] 已阅读 [`CONTRIBUTING.md`](.github/CONTRIBUTING.md)
 - [ ] 代码已通过本地构建与测试（`cmake --build .` + `ctest`）
-- [ ] 提交已签名（`git commit -S`，使用配置的 GPG 密钥）
+- [ ] 提交已签名（`git commit -S`，使用 CI 接受的 GPG 密钥：维护者密钥 `985AF91085CDF437` / 邮箱 `300779389+bgzsdzzl@users.noreply.github.com`，或 GitHub web-flow 密钥用于 UI merge/squash；其他密钥会被 CI 拒绝）
 - [ ] 未使用脚本语言（核心库为纯 C++20，`tools/` 为 PowerShell 辅助脚本）
 - [ ] 已更新 `CHANGELOG.md`（如有用户可见变更）
 - [ ] 提交消息遵循 `type: 描述` 格式（例如 `feat: add OpenGL backend`）
 - [ ] 如涉及 D3D11：已在 Windows MSVC 环境构建并运行测试
-- [ ] 如涉及 OpenGL ES / Android：已在 Android 虚拟机/实机 + NDK 上交叉编译并运行 GLES 测试/示例（手动/发布前，CI 不强制）
+- [ ] 如涉及 OpenGL ES / Android：NDK 在**主机**安装，Android 虚拟机/实机作为目标；交叉编译并运行 GLES 测试/示例（手动/发布前，CI 不强制）。当前仅验证 `createInstance(Backend::OpenGLES)` 与设备信息，draw/dispatch/回读需另行补充。
 
 ## 变更描述
 

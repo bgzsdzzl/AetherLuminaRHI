@@ -8,7 +8,7 @@
 - **各后端使用原生着色器语言**：D3D12 = HLSL/DXIL，OpenGL = GLSL，Vulkan = GLSL/SPIR-V，OpenGL ES = GLSL ES。公共层不强制单一语言，通过 `ShaderDesc` + `ShaderLanguage`（GLSL/HLSL/ALS）抽象。
 - **D3D12 严格使用 D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，不升级到 12.2。
 - **仓库对象格式为 SHA-256**（`git init --object-format=sha256`），不再使用 SHA-1。
-- **提交签名**：使用 `git commit -S` 并配置可用的 GPG 签名密钥（`git config user.signingkey`）。CI 会校验新提交与标签的签名；请确保提交者邮箱与密钥匹配，并按维护者要求完成签名配置。
+- **提交签名**：使用 `git commit -S` 并配置可用的 GPG 签名密钥（`git config user.signingkey`）。CI 的 `verify-signatures.sh` 只接受两类签名：维护者密钥 `985AF91085CDF437`（邮箱 `300779389+bgzsdzzl@users.noreply.github.com`）以及 GitHub web-flow 密钥 `B5690EEEBB952194`（仅用于 GitHub UI 产生的 merge/squash 提交，作者为 `noreply@github.com` 或 `bgzsdzzl` 地址）。用其他密钥签名的提交会被 CI 拒绝并阻塞合并；在 Fork 仓库上提交前，请确认你的提交者邮箱与你要使用的密钥匹配。
 
 ## 发版流程
 
@@ -34,7 +34,7 @@ tag 推送后 CI 会自动创建 Release，无需 agent 再操作。
 ### 环境要求
 
 - CMake ≥ 3.20，C++20 编译器（g++ ≥ 11 / clang++ ≥ 14 / MSVC 19.40+）。
-- Linux / WSL：Vulkan 与 OpenGL 开发包、X11 开发包；GPU 测试需要可用 Vulkan ICD（Mesa lavapipe 可用）或 OpenGL 驱动。
+- Linux / WSL：Vulkan 与 OpenGL 开发包、X11 开发包；GPU 测试需要可用 Vulkan ICD（Linux 上 `mesa-vulkan-drivers` 提供 lavapipe；或安装厂商 ICD）或 OpenGL 驱动。
 - Windows MSVC：Visual Studio 2022/2026 + Windows SDK + Vulkan SDK；D3D11 / D3D12 仅 MSVC。
 - Windows MinGW：Vulkan / D3D12 / OpenGL；D3D11 因缺少 `d3d11.h` / `d3dcompiler.h` 与导入库而不构建。
 - Android GLES 手动验证：Android NDK + Android 虚拟机/实机（需 `cmake`、`ninja`、`gradle`/Android SDK，视打包方式而定）。
@@ -52,6 +52,10 @@ ctest --test-dir build --output-on-failure
 ### Windows (MSVC)
 
 ```powershell
+# 首先初始化 Visual Studio 开发者环境（例如运行
+# "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat" -arch=x64，
+# 具体路径按你安装的版本与版本号调整），
+# 然后在打开的开发者命令行中执行：
 cmake -S . -B build-msvc -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-msvc
 ctest --test-dir build-msvc --output-on-failure
@@ -69,13 +73,15 @@ ctest --test-dir build-mingw --output-on-failure
 
 ### 着色器编译
 
-CI 会用 `glslangValidator` 复核 GLSL/SPIR-V，并用 `dxc` 复核 HLSL/DXIL；本地可选安装 Vulkan SDK 的 `glslangValidator` 与 `dxc`。仓库已提交编译好的 `shaders/*.spv` 与 `shaders/*.dxil`，修改着色器后应同步更新这些资产。
+CI 会用 `glslangValidator` 复核 GLSL/SPIR-V，并用 `dxc` 复核 HLSL/DXIL；本地可选安装 Vulkan SDK 的 `glslangValidator` 与 `dxc`。仓库已提交编译好的 `shaders/*.spv` 与 `shaders/*.dxil`，以及供 `test_render` 使用的嵌入头 `tests/embedded_shaders.h` / `tests/embedded_shaders_d3d12.h`。**修改着色器后，需同步更新 `shaders/` 下的二进制资产与 `tests/embedded_*.h`；CI 仅校验 committed 二进制非空且源码可编译，不自动比对 committed 二进制与最新源码编译结果，陈旧二进制会被 CI 通过。**
 
 ```bash
 glslangValidator -V --target-env vulkan1.1 shaders/triangle.vert -o /tmp/triangle.vert.spv
 glslangValidator -V --target-env vulkan1.1 shaders/triangle.frag -o /tmp/triangle.frag.spv
 glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.spv
 ```
+
+生成的 `.spv` / `.dxil` 需手动转为 C 数组嵌入 `tests/embedded_*.h`（当前仓库暂无自动化同步脚本，需手动同步字节）。
 
 ### 测试说明
 
@@ -92,9 +98,9 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 - [ ] 如修改着色器，重新编译并更新 `shaders/*.spv` / `*.dxil`；CI 会复核。
 - [ ] 如修改公共 API / 头文件 / 示例，更新 `CHANGELOG.md` 与相关文档。
 - [ ] 提交已签名（`git commit -S`）。
-- [ ] 运行等价的严格检查：Linux/WSL 执行 `bash .github/scripts/strict-checks.sh`；Windows 执行等价的本地检查。
+- [ ] 运行等价的严格检查：Linux/WSL 执行 `bash .github/scripts/strict-checks.sh`（未设 `GITHUB_WORKSPACE` 时会自动回退到当前 git 仓库根目录）；Windows 请在 Git Bash 中运行等价检查。
 - [ ] 如涉及 D3D11：在 Windows MSVC 环境构建并运行测试（D3D11 仅 MSVC）。
-- [ ] 如涉及 OpenGL ES / Android：在 Android 虚拟机或实机上安装 NDK，交叉编译 GLES 测试/示例并运行，确认 `createInstance(Backend::OpenGLES)`、设备/版本信息、着色器编译，以及至少一次 draw/dispatch 或像素回读；该项为手动/发布前检查，CI 不强制执行。
+- [ ] 如涉及 OpenGL ES / Android：NDK 需在**主机**上安装，Android 虚拟机/实机作为构建与运行目标；交叉编译 GLES 测试/示例并运行。当前 `android/app` 的 JNI 桥仅验证 `createInstance(Backend::OpenGLES)` 与设备/版本信息，**尚未包含 draw/dispatch/像素回读的完整渲染用例**；如需完全满足清单，请补充绘制用例或在清单中标注实际验证范围。该项为手动/发布前检查，CI 不强制执行。
 - [ ] 未引入脚本语言运行时依赖；`tools/` 脚本不参与库编译。
 
 ## 验证检查列表
@@ -102,8 +108,9 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 | 项目 | 环境 | 执行方式 | CI |
 |---|---|---|---|
 | 严格静态检查 / 对象格式 / 文本 hygiene | Linux / Windows | `strict-checks.sh` | 是 |
-| Linux GCC + Vulkan/OpenGL GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
+| Linux GCC + Vulkan (lavapipe) GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
 | Linux Clang + GPU | Linux + lavapipe | 构建 + `ctest` | 是 |
+| OpenGL 后端（本地手动） | 带 OpenGL 驱动的本地环境 | 构建 + `ctest` | 否（无专用 CI GPU 行） |
 | Windows MSVC (/WX, D3D11/D3D12) | Windows + WARP/驱动 | 构建 + `ctest` | 是 |
 | Windows MinGW (-Werror) | Windows | 构建 + `ctest` | 是 |
 | 共享库 + install + C ABI 冒烟 | Linux | 安装/消费者构建 | 是 |

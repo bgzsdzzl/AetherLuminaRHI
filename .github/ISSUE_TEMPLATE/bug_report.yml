@@ -55,7 +55,7 @@ body:
     id: logs
     attributes:
       label: 日志 / 错误输出
-      description: 粘贴构建或测试的完整输出。
+      description: 粘贴构建或测试的完整输出。**在粘贴前请 redact（删除/隐藏）凭证、个人身份信息等敏感数据；如涉及敏感漏洞，请使用 GitHub Security Advisories 私有渠道报告。**
       render: shell
     validations:
       required: true
