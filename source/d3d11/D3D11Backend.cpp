@@ -235,6 +235,7 @@ public:
             float c[4] = { clearColors[i].r, clearColors[i].g, clearColors[i].b, clearColors[i].a };
             ctx_->ClearRenderTargetView((*rtvs)[i], c);
         }
+        if (lastDsv_) ctx_->ClearDepthStencilView(lastDsv_, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
     }
     void nextSubpass() noexcept override {}
     void endRenderPass() noexcept override {}
