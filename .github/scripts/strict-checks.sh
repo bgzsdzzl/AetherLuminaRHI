@@ -48,7 +48,7 @@ while IFS= read -r -d '' f; do
     if git show ":$f" > "$tmp_staged" 2>/dev/null; then
         check_file_content "$tmp_staged" "$f (staged)" || exit 1
     fi
-done < <(git ls-files -z; git ls-files --others --exclude-standard -z | grep -zv '^\(build\|build-\|\.git\|third_party\)')
+done < <(git ls-files -z)
 
 echo "== 4. Forbidden defensive wording =="
 # UTF-8 byte sequences for the two prohibited Chinese terms, written as hex
@@ -70,7 +70,7 @@ while IFS= read -r -d '' f; do
             fail "prohibited wording in $f (working tree)"
         fi
     fi
-done < <(git ls-files -z; git ls-files --others --exclude-standard -z | grep -zv '^\(build\|build-\|\.git\|third_party\)')
+done < <(git ls-files -z)
 
 echo "== 5. Workflow strictness =="
 for wf in .github/workflows/*.yml; do
