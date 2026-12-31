@@ -304,6 +304,15 @@ private:
 };
 
 // ---- Device ----
+    class D3D11Swapchain final : public ISwapchain {
+public:
+    D3D11Swapchain(ComPtr<IDXGISwapChain1> sc, uint32_t w, uint32_t h, Format fmt, uint32_t count)
+        : sc_(std::move(sc)), w_(w), h_(h), fmt_(fmt), count_(count) {
+        for (uint32_t i = 0; i < count_; ++i) {
+            ComPtr<ID3D11Texture2D> tex;
+            if (SUCCEEDED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
+                TextureDesc td{};
+
 class D3D11Device final : public IDevice {
 public:
     D3D11Device(ComPtr<ID3D11Device> device, ComPtr<ID3D11DeviceContext> ctx,
@@ -511,7 +520,69 @@ public:
         return std::make_shared<S>();
     }
     Expected<QueryPoolPtr> createQueryPool(QueryType, uint32_t) override { return unexpected(Error::NotSupported); }
-    Expected<SwapchainPtr> createSwapchain(const SwapchainDesc&) override { return unexpected(Error::NotSupported); }
+    Expected<SwapchainPtr> createSwapchain(const SwapchainDesc& desc) override {
+        if (!desc.windowHandle) return unexpected(Error::InvalidArgument);
+        ComPtr<IDXGIFactory2> factory;
+        if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) {
+            ComPtr<IDXGIFactory1> f1; CreateDXGIFactory1(IID_PPV_ARGS(&f1));
+            if (f1) f1.As(&factory);
+        }
+        if (!factory) return unexpected(Error::OutOfMemory);
+        DXGI_SWAP_CHAIN_DESC1 scd{};
+        scd.Width = desc.size.width; scd.Height = desc.size.height;
+        scd.Format = toDxgi(desc.format);
+        scd.SampleDesc.Count = 1;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scd.BufferCount = desc.imageCount ? desc.imageCount : 2;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        scd.Scaling = DXGI_SCALING_STRETCH;
+        ComPtr<IDXGISwapChain1> sc;
+        HRESULT hr = factory->CreateSwapChainForHwnd(device_.Get(), (HWND)desc.windowHandle, &scd, nullptr, nullptr, &sc);
+        if (FAILED(hr)) return unexpected(Error::OutOfMemory);
+        return std::make_shared<D3D11Swapchain>(sc, desc.size.width, desc.size.height, desc.format, scd.BufferCount);
+    }
+ td.extent = {w, h}; td.format = fmt; td.mipLevels = 1; td.arrayLayers = 1;
+                auto t = std::make_shared<D3D11Texture>(td, tex);
+                textures_.push_back(t);
+                auto v = std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, nullptr, nullptr);
+                // create RTV for present
+                ComPtr<ID3D11RenderTargetView> rtv;
+                // need device; store via factory? We'll create RTV lazily below is not possible without device.
+                views_.push_back(v);
+            }
+        }
+    }
+    Expected<AcquireResult> acquireNextImage(ISemaphore*, IFence*) noexcept override {
+        AcquireResult r{}; r.imageIndex = current_; return r;
+    }
+    void present(uint32_t imageIndex, std::span<ISemaphore* const>) noexcept override {
+        sc_->Present(1, 0);
+        current_ = (current_ + 1) % (count_ ? count_ : 1);
+    }
+    ITextureView* getImageView(uint32_t i) noexcept override {
+        return i < views_.size() ? views_[i].get() : nullptr;
+    }
+    ITexture* getImage(uint32_t i) noexcept override {
+        return i < textures_.size() ? textures_[i].get() : nullptr;
+    }
+    uint32_t imageCount() const noexcept override { return count_; }
+    Extent2D extent() const noexcept override { return {w_, h_}; }
+    Format format() const noexcept override { return fmt_; }
+    Expected<void> resize(uint32_t w, uint32_t h) noexcept override {
+        w_ = w; h_ = h;
+        sc_->ResizeBuffers(count_, w, h, toDxgi(fmt_), 0);
+        return {};
+    }
+    void* nativeHandle() const noexcept override { return sc_.Get(); }
+private:
+    ComPtr<IDXGISwapChain1> sc_;
+    uint32_t w_, h_;
+    Format fmt_;
+    uint32_t count_;
+    uint32_t current_ = 0;
+    std::vector<std::shared_ptr<D3D11Texture>> textures_;
+    std::vector<std::shared_ptr<D3D11TextureView>> views_;
+};
     Expected<AccelerationStructurePtr> createAccelerationStructure(const BLASDesc&) override { return unexpected(Error::NotSupported); }
     Expected<AccelerationStructurePtr> createAccelerationStructure(const TLASDesc&) override { return unexpected(Error::NotSupported); }
     Expected<ShaderBindingTablePtr> createShaderBindingTable(const ShaderBindingTableDesc&) override { return unexpected(Error::NotSupported); }
@@ -668,3 +739,4 @@ Expected<InstancePtr> createD3D11Instance(const InstanceDesc&) {
 }
 
 } // namespace aether_lumina_rhi::d3d11
+
