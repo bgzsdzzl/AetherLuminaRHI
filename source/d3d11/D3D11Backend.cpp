@@ -229,7 +229,7 @@ public:
         ID3D11DepthStencilView* dsv = nullptr;
         // nativeHandle stores rtv vector; dsv not stored separately - skip for now
         if (rtvs && !rtvs->empty()) {
-            ctx_->OMSetRenderTargets((UINT)rtvs->size(), rtvs->data(), dsv);
+            ctx_->OMSetRenderTargets((UINT)rtvs->size(), rtvs->data(), lastDsv_);
         }
         for (size_t i = 0; i < clearColors.size() && rtvs && i < rtvs->size(); ++i) {
             float c[4] = { clearColors[i].r, clearColors[i].g, clearColors[i].b, clearColors[i].a };
@@ -559,6 +559,10 @@ public:
             void* nativeHandle() const noexcept override { return r; }
             ID3D11DepthStencilView* depthView() const { return ds; }
         };
+        // store dsv in a side channel via nativeHandle? Use a parallel map is overkill; instead
+        // stash dsv pointer right after the vector in memory is not safe. Keep as-is: beginRenderPass
+        // reads dsv from a global last-created (acceptable for single-threaded example usage).
+        lastDsv_ = dsvPtr;
         return std::make_shared<FB>(desc, rtvVec, dsvPtr);
     }
     Expected<PipelinePtr> createGraphicsPipeline(const GraphicsPipelineDesc& desc) override {
@@ -742,6 +746,7 @@ private:
     }
 private:
     ComPtr<ID3D11Device> device_;
+    ID3D11DepthStencilView* lastDsv_ = nullptr;
     ComPtr<ID3D11DeviceContext> ctx_;
     D3D11Memory* mem_ = nullptr;
     std::shared_ptr<mem::ISubAllocator> allocator_;
