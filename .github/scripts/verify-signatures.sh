@@ -10,10 +10,12 @@ fmt="$(git rev-parse --show-object-format)"
 echo "object format: $fmt"
 test "$fmt" = "sha256" || fail "expected sha256, got $fmt"
 
-echo "== GPG key =="
+echo "== GPG keys =="
 gpg --batch --import .github/gpg/bgzsdzzl.asc
+gpg --batch --import .github/gpg/github-web-flow.asc
 expected_email="300779389+bgzsdzzl@users.noreply.github.com"
 expected_fpr="32EF872A6D9EF4FAB79ED82C26C925F9F345F179"
+github_fpr="B5690EEEBB952194"
 
 if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
     base="${BASE_SHA:-}"
@@ -38,8 +40,19 @@ while IFS= read -r sha; do
     git verify-commit "$sha" || fail "unsigned or invalid commit $sha"
     author="$(git log -1 --format=%ae "$sha")"
     fpr="$(git log -1 --format=%GF "$sha")"
-    test "$author" = "$expected_email" || fail "unexpected author $author on $sha"
-    case "$fpr" in *"$expected_fpr"*) ;; *) fail "unexpected signing key $fpr on $sha" ;; esac
+    case "$fpr" in
+        *"$expected_fpr"*)
+            test "$author" = "$expected_email" || fail "unexpected author $author on $sha"
+            ;;
+        *"$github_fpr")
+            # GitHub's web-flow signing key for UI merge / squash commits.
+            case "$author" in
+                "$expected_email"|"noreply@github.com") ;;
+                *) fail "unexpected web-flow author $author on $sha" ;;
+            esac
+            ;;
+        *) fail "unexpected signing key $fpr on $sha" ;;
+    esac
     count=$((count + 1))
 done <<< "$commits"
 echo "GPG verified $count commit(s)"
