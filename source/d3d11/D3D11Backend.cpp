@@ -268,9 +268,11 @@ public:
         }
         ctx_->IASetVertexBuffers(0, (UINT)bufs.size(), bufs.data(), strs.data(), offs.data());
     }
-    void bindIndexBuffer(IBuffer* buffer, uint64_t offset, IndexType) noexcept override {
+    void bindIndexBuffer(IBuffer* buffer, uint64_t offset, IndexType type) noexcept override {
         auto* b = static_cast<D3D11Buffer*>(buffer);
-        ctx_->IASetIndexBuffer(b->resource(), DXGI_FORMAT_R32_UINT, (UINT)offset);
+        DXGI_FORMAT fmt = DXGI_FORMAT_R32_UINT;
+        if (type == IndexType::Uint16) fmt = DXGI_FORMAT_R16_UINT;
+        ctx_->IASetIndexBuffer(b->resource(), fmt, (UINT)offset);
     }
     void bindBindGroup(uint32_t, IPipeline*, IBindGroup*) noexcept override {}
     void bindDescriptorArray(uint32_t, IPipeline*, IDescriptorArray*) noexcept override {}
