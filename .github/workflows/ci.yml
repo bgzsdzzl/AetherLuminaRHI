@@ -28,8 +28,33 @@ jobs:
     name: Strict repository checks
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - uses: ./.github/actions/checkout-sha256
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" \
+                     "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Run strict checks
         shell: bash
         run: bash .github/scripts/strict-checks.sh
@@ -40,8 +65,33 @@ jobs:
     needs: strict-checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - uses: ./.github/actions/checkout-sha256
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" \
+                     "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install dependencies
         shell: bash
         run: |
@@ -75,8 +125,33 @@ jobs:
     needs: strict-checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - uses: ./.github/actions/checkout-sha256
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" \
+                     "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install dependencies
         shell: bash
         run: |
@@ -103,8 +178,33 @@ jobs:
     needs: strict-checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - uses: ./.github/actions/checkout-sha256
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" \
+                     "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install dependencies
         shell: bash
         run: |
@@ -140,8 +240,35 @@ jobs:
     needs: strict-checks
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - uses: ./.github/actions/checkout-sha256
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          choco install git --no-progress --accept-license -y --force
+          echo "$PROGRAMFILES\\Git\\cmd" >> "$GITHUB_PATH"
+          export PATH="$(cygpath -u "$PROGRAMFILES")/Git/cmd:$PATH"
+          git --version
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" \
+                     "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install Vulkan SDK
         shell: bash
         run: |
@@ -177,8 +304,35 @@ jobs:
     needs: strict-checks
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - uses: ./.github/actions/checkout-sha256
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          choco install git --no-progress --accept-license -y --force
+          echo "$PROGRAMFILES\\Git\\cmd" >> "$GITHUB_PATH"
+          export PATH="$(cygpath -u "$PROGRAMFILES")/Git/cmd:$PATH"
+          git --version
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" \
+                     "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install MinGW and Vulkan SDK
         shell: bash
         run: |
@@ -209,8 +363,29 @@ jobs:
       contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - uses: ./.github/actions/checkout-sha256
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git -c protocol.version=2 fetch --no-recurse-submodules origin \
+            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Validate release tag
         shell: bash
         run: |
