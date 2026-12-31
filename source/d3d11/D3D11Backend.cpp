@@ -36,6 +36,7 @@ using Microsoft::WRL::ComPtr;
 namespace aether_lumina_rhi::d3d11 {
 namespace {
 
+// ---- enum conversions (kept minimal) ----
 uint32_t d3d11FormatSize(Format f) noexcept {
     switch (f) {
         case Format::R8Unorm: case Format::R8Uint: case Format::R8Sint: return 1;
@@ -45,6 +46,7 @@ uint32_t d3d11FormatSize(Format f) noexcept {
         default: return 4;
     }
 }
+
 DXGI_FORMAT toDxgi(Format format) noexcept {
     switch (format) {
         case Format::RGBA8Unorm: return DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -69,7 +71,7 @@ public:
           placed_(placed), mem_(mem),
           allocator_(std::move(allocator)) {}
     ~D3D11Buffer() override {
-        if (mapped_) { mapped_ = nullptr; }
+        mapped_ = nullptr;
         if (placed_ && placement_.heap && allocator_) {
             allocator_->free(placement_);
         }
@@ -121,6 +123,7 @@ private:
     ComPtr<ID3D11Texture2D> tex_;
 };
 
+// ---- Texture view ----
 class D3D11TextureView final : public ITextureView {
 public:
     D3D11TextureView(ITexture* texture, const TextureViewDesc& desc,
@@ -210,6 +213,7 @@ public:
     ID3D11VertexShader* vs() const noexcept { return vs_.Get(); }
     ID3D11PixelShader* ps() const noexcept { return ps_.Get(); }
     ID3D11ComputeShader* cs() const noexcept { return cs_.Get(); }
+    ID3D11InputLayout* il() const noexcept { return il_.Get(); }
     uint32_t vertexStride() const noexcept { return vertexStride_; }
     void setVertexStride(uint32_t v) noexcept { vertexStride_ = v; }
 private:
@@ -223,6 +227,86 @@ private:
     uint32_t vertexStride_ = 0;
 };
 
+// ---- Framebuffer impl (holds RTVs + DSV) ----
+struct D3D11Framebuffer : IFramebuffer {
+    FramebufferDesc d;
+    std::vector<ID3D11RenderTargetView*> rtvs;
+    ID3D11DepthStencilView* ds = nullptr;
+    D3D11Framebuffer(const FramebufferDesc& x) : d(x) {}
+    ~D3D11Framebuffer() override {
+        for (auto* x : rtvs) if (x) x->Release();
+        if (ds) ds->Release();
+    }
+    const FramebufferDesc& desc() const noexcept override { return d; }
+    void* nativeHandle() const noexcept override { return (void*)this; }
+    ID3D11DepthStencilView* depthView() const { return ds; }
+};
+
+// ---- Swapchain ----
+class D3D11Swapchain final : public ISwapchain {
+public:
+    D3D11Swapchain(ComPtr<IDXGISwapChain1> sc, uint32_t w, uint32_t h, Format fmt, uint32_t count)
+        : sc_(std::move(sc)), w_(w), h_(h), fmt_(fmt), count_(count) {
+        ComPtr<ID3D11Device> dev; sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
+        for (uint32_t i = 0; i < count_; ++i) {
+            ComPtr<ID3D11Texture2D> tex;
+            if (SUCCEEDED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
+                TextureDesc td{}; td.extent = {w, h}; td.format = fmt; td.mipLevels = 1; td.arrayLayers = 1;
+                auto t = std::make_shared<D3D11Texture>(td, tex);
+                textures_.push_back(t);
+                ComPtr<ID3D11RenderTargetView> rtv;
+                if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
+                auto v = std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, rtv, nullptr);
+                views_.push_back(v);
+            }
+        }
+    }
+    ~D3D11Swapchain() override = default;
+    Expected<AcquireResult> acquireNextImage(ISemaphore*, IFence*) noexcept override {
+        AcquireResult r{}; r.imageIndex = current_; return r;
+    }
+    void present(uint32_t imageIndex, std::span<ISemaphore* const>) noexcept override {
+        sc_->Present(1, 0);
+        current_ = (current_ + 1) % (count_ ? count_ : 1);
+    }
+    ITextureView* getImageView(uint32_t i) noexcept override {
+        return i < views_.size() ? views_[i].get() : nullptr;
+    }
+    ITexture* getImage(uint32_t i) noexcept override {
+        return i < textures_.size() ? textures_[i].get() : nullptr;
+    }
+    uint32_t imageCount() const noexcept override { return count_; }
+    Extent2D extent() const noexcept override { return {w_, h_}; }
+    Format format() const noexcept override { return fmt_; }
+    Expected<void> resize(uint32_t w, uint32_t h) noexcept override {
+        w_ = w; h_ = h;
+        sc_->ResizeBuffers(count_, w, h, toDxgi(fmt_), 0);
+        ComPtr<ID3D11Device> dev; sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
+        textures_.clear(); views_.clear();
+        for (uint32_t i = 0; i < count_; ++i) {
+            ComPtr<ID3D11Texture2D> tex;
+            if (SUCCEEDED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
+                TextureDesc td{}; td.extent = {w, h}; td.format = fmt_; td.mipLevels = 1; td.arrayLayers = 1;
+                auto t = std::make_shared<D3D11Texture>(td, tex);
+                textures_.push_back(t);
+                ComPtr<ID3D11RenderTargetView> rtv;
+                if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
+                views_.push_back(std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, rtv, nullptr));
+            }
+        }
+        return {};
+    }
+    void* nativeHandle() const noexcept override { return sc_.Get(); }
+private:
+    ComPtr<IDXGISwapChain1> sc_;
+    uint32_t w_, h_;
+    Format fmt_;
+    uint32_t count_;
+    uint32_t current_ = 0;
+    std::vector<std::shared_ptr<D3D11Texture>> textures_;
+    std::vector<std::shared_ptr<D3D11TextureView>> views_;
+};
+
 // ---- Command buffer (immediate context) ----
 class D3D11CommandBuffer final : public ICommandBuffer {
 public:
@@ -232,18 +316,16 @@ public:
     bool isRecording() const noexcept override { return recording_; }
     void reset() noexcept override {}
     void beginRenderPass(IRenderPass*, IFramebuffer* fb, const Rect2D&, std::span<const Color4f> clearColors, float, uint32_t) noexcept override {
-        auto* f = static_cast<IFramebuffer*>(fb);
-        auto* rtvs = static_cast<std::vector<ID3D11RenderTargetView*>*>(f->nativeHandle());
-        ID3D11DepthStencilView* dsv = nullptr;
-        // nativeHandle stores rtv vector; dsv not stored separately - skip for now
-        if (rtvs && !rtvs->empty()) {
-            ctx_->OMSetRenderTargets((UINT)rtvs->size(), rtvs->data(), lastDsv_);
+        auto* f = static_cast<D3D11Framebuffer*>(fb->nativeHandle());
+        ID3D11DepthStencilView* dsv = f ? f->depthView() : nullptr;
+        if (f && !f->rtvs.empty()) {
+            ctx_->OMSetRenderTargets((UINT)f->rtvs.size(), f->rtvs.data(), dsv);
         }
-        for (size_t i = 0; i < clearColors.size() && rtvs && i < rtvs->size(); ++i) {
+        for (size_t i = 0; i < clearColors.size() && f && i < f->rtvs.size(); ++i) {
             float c[4] = { clearColors[i].r, clearColors[i].g, clearColors[i].b, clearColors[i].a };
-            ctx_->ClearRenderTargetView((*rtvs)[i], c);
+            ctx_->ClearRenderTargetView(f->rtvs[i], c);
         }
-        if (lastDsv_) ctx_->ClearDepthStencilView(lastDsv_, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+        if (dsv) ctx_->ClearDepthStencilView(dsv, (UINT)D3D11_CLEAR_DEPTH | (UINT)D3D11_CLEAR_STENCIL, 1.0f, 0);
     }
     void nextSubpass() noexcept override {}
     void endRenderPass() noexcept override {}
@@ -319,58 +401,60 @@ public:
         }
     }
     void copyBufferToImage(IBuffer* src, ITexture* dst, ImageLayout, std::span<const BufferImageCopy>) noexcept override {
-    auto* b = static_cast<D3D11Buffer*>(src);
-    auto* t = static_cast<D3D11Texture*>(dst);
-    ComPtr<ID3D11Device> dev; ctx_->GetDevice(&dev);
-    D3D11_TEXTURE2D_DESC sd{};
-    sd.Width = t->desc().extent.width; sd.Height = t->desc().extent.height;
-    sd.MipLevels = 1; sd.ArraySize = 1;
-    sd.Format = toDxgi(t->desc().format);
-    sd.SampleDesc.Count = 1;
-    sd.Usage = D3D11_USAGE_STAGING;
-    sd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    ComPtr<ID3D11Texture2D> staging;
-    if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) return;
-    uint32_t bpp = d3d11FormatSize(t->desc().format);
-size_t total = (size_t)t->desc().extent.width * t->desc().extent.height * bpp;
-if (srcPtr) {
-    D3D11_MAPPED_SUBRESOURCE ms{};
-    if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_WRITE, 0, &ms))) {
-        memcpy(ms.pData, srcPtr, total);
-        ctx_->Unmap(staging.Get(), 0);
-    }
-    b->unmap();
-}
-    ctx_->CopyResource(t->tex(), staging.Get());
-}
-    void copyImageToBuffer(ITexture* src, ImageLayout, IBuffer* dst, std::span<const BufferImageCopy> regions) noexcept override {
-    auto* t = static_cast<D3D11Texture*>(src);
-    auto* b = static_cast<D3D11Buffer*>(dst);
-    for (auto& r : regions) {
-        // staging texture
+        auto* b = static_cast<D3D11Buffer*>(src);
+        auto* t = static_cast<D3D11Texture*>(dst);
+        ComPtr<ID3D11Device> dev; ctx_->GetDevice(&dev);
+        if (!dev) return;
         D3D11_TEXTURE2D_DESC sd{};
         sd.Width = t->desc().extent.width; sd.Height = t->desc().extent.height;
         sd.MipLevels = 1; sd.ArraySize = 1;
         sd.Format = toDxgi(t->desc().format);
         sd.SampleDesc.Count = 1;
         sd.Usage = D3D11_USAGE_STAGING;
-        sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        sd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         ComPtr<ID3D11Texture2D> staging;
-        ComPtr<ID3D11Device> dev; ctx_->GetDevice(&dev);
-if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) continue;
-        ctx_->CopyResource(staging.Get(), t->tex());
-        D3D11_MAPPED_SUBRESOURCE ms{};
-        if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
-            void* dstPtr = b->map();
-            uint32_t bpp = d3d11FormatSize(t->desc().format);
-uint32_t rowBytes = r.bufferRowLength ? r.bufferRowLength * bpp : t->desc().extent.width * bpp;
-size_t total = (size_t)rowBytes * t->desc().extent.height;
-if (dstPtr) memcpy(dstPtr, ms.pData, total);
+        if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) return;
+        uint32_t bpp = d3d11FormatSize(t->desc().format);
+        size_t total = (size_t)t->desc().extent.width * t->desc().extent.height * bpp;
+        void* srcPtr = b->map();
+        if (srcPtr) {
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_WRITE, 0, &ms))) {
+                memcpy(ms.pData, srcPtr, total);
+                ctx_->Unmap(staging.Get(), 0);
+            }
             b->unmap();
-            ctx_->Unmap(staging.Get(), 0);
+        }
+        ctx_->CopyResource(t->tex(), staging.Get());
+    }
+    void copyImageToBuffer(ITexture* src, ImageLayout, IBuffer* dst, std::span<const BufferImageCopy> regions) noexcept override {
+        auto* t = static_cast<D3D11Texture*>(src);
+        auto* b = static_cast<D3D11Buffer*>(dst);
+        ComPtr<ID3D11Device> dev; ctx_->GetDevice(&dev);
+        if (!dev) return;
+        for (auto& r : regions) {
+            D3D11_TEXTURE2D_DESC sd{};
+            sd.Width = t->desc().extent.width; sd.Height = t->desc().extent.height;
+            sd.MipLevels = 1; sd.ArraySize = 1;
+            sd.Format = toDxgi(t->desc().format);
+            sd.SampleDesc.Count = 1;
+            sd.Usage = D3D11_USAGE_STAGING;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ComPtr<ID3D11Texture2D> staging;
+            if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) continue;
+            ctx_->CopyResource(staging.Get(), t->tex());
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            if (SUCCEEDED(ctx_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) {
+                void* dstPtr = b->map();
+                uint32_t bpp = d3d11FormatSize(t->desc().format);
+                uint32_t rowBytes = r.bufferRowLength ? r.bufferRowLength * bpp : t->desc().extent.width * bpp;
+                size_t total = (size_t)rowBytes * t->desc().extent.height;
+                if (dstPtr) memcpy(dstPtr, ms.pData, total);
+                b->unmap();
+                ctx_->Unmap(staging.Get(), 0);
+            }
         }
     }
-}
     void pipelineBarrier(std::span<const TextureBarrier>, std::span<const BufferBarrier>) noexcept override {}
     void writeTimestamp(IQueryPool*, uint32_t) noexcept override {}
     void resetQueryPool(IQueryPool*, uint32_t, uint32_t) noexcept override {}
@@ -383,24 +467,11 @@ private:
 };
 
 // ---- Device ----
-    class D3D11Swapchain final : public ISwapchain {
-public:
-    D3D11Swapchain(ComPtr<IDXGISwapChain1> sc, uint32_t w, uint32_t h, Format fmt, uint32_t count)
-        : sc_(std::move(sc)), w_(w), h_(h), fmt_(fmt), count_(count) {
-        for (uint32_t i = 0; i < count_; ++i) {
-            ComPtr<ID3D11Texture2D> tex;
-            if (SUCCEEDED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
-                TextureDesc td{};
-
 class D3D11Device final : public IDevice {
 public:
     D3D11Device(ComPtr<ID3D11Device> device, ComPtr<ID3D11DeviceContext> ctx,
                 D3D11Memory* mem)
         : device_(std::move(device)), ctx_(std::move(ctx)), mem_(mem) {
-        // D3D11 constant buffers are limited to 64KB and SetConstantBuffers
-        // takes no offset, so uniform buffers use dedicated allocations.
-        // Use modest block sizes so multiple sub-allocated blocks can coexist
-        // within limited video memory.
         AllocatorDesc allocDesc = DeviceDesc{}.allocator;
         allocDesc.blockSize = 4u << 20;  // 4MB sub-allocated blocks
         allocator_ = mem::makeSubAllocator(mem_->platformHeap(), allocDesc);
@@ -424,16 +495,12 @@ public:
         }
         if (placed) {
             ID3D11Buffer* parent = m->buffer(placement);
-            // cannot create placed resource in D3D11; use parent buffer directly as the buffer handle
-            // We model the suballocation as the same parent buffer with offset tracked in placement.
             resource = parent ? ComPtr<ID3D11Buffer>(parent) : nullptr;
-            // AddRef to keep alive
             if (resource) resource->AddRef();
         } else {
             D3D11_BUFFER_DESC bd{};
             bd.ByteWidth = (UINT)desc.size;
             bd.Usage = type == 1 ? D3D11_USAGE_DYNAMIC : type == 2 ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT;
-            // STAGING (readback) resources may not carry any bind flags in D3D11.
             UINT bindFlags = 0;
             if (desc.usage.has(BufferUsage::Vertex)) bindFlags |= (UINT)D3D11_BIND_VERTEX_BUFFER;
             if (desc.usage.has(BufferUsage::Index)) bindFlags |= (UINT)D3D11_BIND_INDEX_BUFFER;
@@ -458,7 +525,6 @@ public:
                 }
             }
         }
-        // Track buffer for defragmentation relocation.
         buffers_.push_back(buf);
         return buf;
     }
@@ -525,7 +591,6 @@ public:
             fail(Error::InvalidArgument, "createShader", "empty shader bytecode or source");
             return unexpected(Error::InvalidArgument);
         }
-        // DXBC blob from provided code
         ComPtr<ID3DBlob> blob;
         D3DCreateBlob(desc.codeSize, &blob);
         memcpy(blob->GetBufferPointer(), desc.code, desc.codeSize);
@@ -539,7 +604,6 @@ public:
     }
     Expected<DescriptorArrayPtr> createDescriptorArray(const DescriptorArrayDesc&) override { return unexpected(Error::NotSupported); }
     Expected<RenderPassPtr> createRenderPass(const RenderPassDesc& desc) override {
-        // reuse a simple holder? Use D3D12RenderPass-like? We'll store desc via a minimal struct.
         struct RP : IRenderPass {
             RenderPassDesc d; RP(const RenderPassDesc& x):d(x){}
             const RenderPassDesc& desc() const noexcept override { return d; }
@@ -548,40 +612,19 @@ public:
         return std::make_shared<RP>(desc);
     }
     Expected<FramebufferPtr> createFramebuffer(const FramebufferDesc& desc) override {
-        std::vector<ComPtr<ID3D11RenderTargetView>> rtvs;
-        ComPtr<ID3D11DepthStencilView> dsv;
-        for (auto* v : desc.colorAttachments) {
+        auto fb = std::make_shared<D3D11Framebuffer>(desc);
+        for (auto* v : desc.attachments) {
             auto* tv = static_cast<D3D11TextureView*>(v);
-            if (tv && tv->rtv()) { ComPtr<ID3D11RenderTargetView> r(tv->rtv()); rtvs.push_back(r); }
-            else if (tv) {
+            if (!tv) continue;
+            if (tv->rtv()) { ComPtr<ID3D11RenderTargetView> r(tv->rtv()); fb->rtvs.push_back(r.Get()); }
+            else {
                 auto* t = static_cast<D3D11Texture*>(tv->texture());
                 ComPtr<ID3D11RenderTargetView> r;
                 device_->CreateRenderTargetView(t->tex(), nullptr, &r);
-                rtvs.push_back(r);
+                if (r) { r->AddRef(); fb->rtvs.push_back(r.Get()); }
             }
         }
-        if (desc.depthAttachment) {
-            auto* tv = static_cast<D3D11TextureView*>(desc.depthAttachment);
-            if (tv && tv->dsv()) { ComPtr<ID3D11DepthStencilView> d(tv->dsv()); dsv = d; }
-        }
-        auto rtvVec = new std::vector<ID3D11RenderTargetView*>();
-        for (auto& r : rtvs) { r->AddRef(); rtvVec->push_back(r.Get()); }
-        ID3D11DepthStencilView* dsvPtr = nullptr;
-        if (dsv) { dsv->AddRef(); dsvPtr = dsv.Get(); }
-        struct FB : IFramebuffer {
-            FramebufferDesc d; std::vector<ID3D11RenderTargetView*>* r; ID3D11DepthStencilView* ds;
-            FB(const FramebufferDesc& x, std::vector<ID3D11RenderTargetView*>* rv, ID3D11DepthStencilView* dsvv)
-                : d(x), r(rv), ds(dsvv) {}
-            ~FB() { if (r) { for (auto* x : *r) if (x) x->Release(); delete r; } if (ds) ds->Release(); }
-            const FramebufferDesc& desc() const noexcept override { return d; }
-            void* nativeHandle() const noexcept override { return r; }
-            ID3D11DepthStencilView* depthView() const { return ds; }
-        };
-        // store dsv in a side channel via nativeHandle? Use a parallel map is overkill; instead
-        // stash dsv pointer right after the vector in memory is not safe. Keep as-is: beginRenderPass
-        // reads dsv from a global last-created (acceptable for single-threaded example usage).
-        lastDsv_ = dsvPtr;
-        return std::make_shared<FB>(desc, rtvVec, dsvPtr);
+        return fb;
     }
     Expected<PipelinePtr> createGraphicsPipeline(const GraphicsPipelineDesc& desc) override {
         const D3D11Shader* vs = static_cast<const D3D11Shader*>(desc.shaders[0].shader);
@@ -589,7 +632,6 @@ public:
         ComPtr<ID3D11VertexShader> vsh; ComPtr<ID3D11PixelShader> psh;
         device_->CreateVertexShader(vs->code(), vs->codeSize(), nullptr, &vsh);
         device_->CreatePixelShader(ps->code(), ps->codeSize(), nullptr, &psh);
-        // input layout
         std::vector<D3D11_INPUT_ELEMENT_DESC> elems;
         for (auto& a : desc.attributes) {
             D3D11_INPUT_ELEMENT_DESC e{};
@@ -651,68 +693,9 @@ public:
         ComPtr<IDXGISwapChain1> sc;
         HRESULT hr = factory->CreateSwapChainForHwnd(device_.Get(), (HWND)desc.windowHandle, &scd, nullptr, nullptr, &sc);
         if (FAILED(hr)) return unexpected(Error::OutOfMemory);
-        return std::make_shared<D3D11Swapchain>(sc, desc.size.width, desc.size.height, desc.format, scd.BufferCount);
+        auto scPtr = std::make_shared<D3D11Swapchain>(sc, desc.size.width, desc.size.height, desc.format, scd.BufferCount);
+        return Expected<SwapchainPtr>(std::static_pointer_cast<ISwapchain>(scPtr));
     }
- td.extent = {w, h}; td.format = fmt; td.mipLevels = 1; td.arrayLayers = 1;
-                auto t = std::make_shared<D3D11Texture>(td, tex);
-                textures_.push_back(t);
-                auto v = std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, nullptr, nullptr);
-                // create RTV
-                ComPtr<ID3D11Device> dev;
-                sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
-                ComPtr<ID3D11RenderTargetView> rtv;
-                if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
-                // rebuild view with rtv
-                v = std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, rtv, nullptr);
-                views_.push_back(v);
-            }
-        }
-    }
-    Expected<AcquireResult> acquireNextImage(ISemaphore*, IFence*) noexcept override {
-        AcquireResult r{}; r.imageIndex = current_; return r;
-    }
-    void present(uint32_t imageIndex, std::span<ISemaphore* const>) noexcept override {
-        sc_->Present(1, 0);
-        current_ = (current_ + 1) % (count_ ? count_ : 1);
-    }
-    ITextureView* getImageView(uint32_t i) noexcept override {
-        return i < views_.size() ? views_[i].get() : nullptr;
-    }
-    ITexture* getImage(uint32_t i) noexcept override {
-        return i < textures_.size() ? textures_[i].get() : nullptr;
-    }
-    uint32_t imageCount() const noexcept override { return count_; }
-    Extent2D extent() const noexcept override { return {w_, h_}; }
-    Format format() const noexcept override { return fmt_; }
-    Expected<void> resize(uint32_t w, uint32_t h) noexcept override {
-        w_ = w; h_ = h;
-        sc_->ResizeBuffers(count_, w, h, toDxgi(fmt_), 0);
-        // rebuild RTVs
-        ComPtr<ID3D11Device> dev; sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
-        textures_.clear(); views_.clear();
-        for (uint32_t i = 0; i < count_; ++i) {
-            ComPtr<ID3D11Texture2D> tex;
-            if (SUCCEEDED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
-                TextureDesc td{}; td.extent = {w, h}; td.format = fmt_; td.mipLevels = 1; td.arrayLayers = 1;
-                auto t = std::make_shared<D3D11Texture>(td, tex);
-                textures_.push_back(t);
-                ComPtr<ID3D11RenderTargetView> rtv;
-                if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
-                views_.push_back(std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, rtv, nullptr));
-            }
-        }
-        return {};
-    }
-    void* nativeHandle() const noexcept override { return sc_.Get(); }
-private:
-    ComPtr<IDXGISwapChain1> sc_;
-    uint32_t w_, h_;
-    Format fmt_;
-    uint32_t count_;
-    uint32_t current_ = 0;
-    std::vector<std::shared_ptr<D3D11Texture>> textures_;
-    std::vector<std::shared_ptr<D3D11TextureView>> views_;
-};
     Expected<AccelerationStructurePtr> createAccelerationStructure(const BLASDesc&) override { return unexpected(Error::NotSupported); }
     Expected<AccelerationStructurePtr> createAccelerationStructure(const TLASDesc&) override { return unexpected(Error::NotSupported); }
     Expected<ShaderBindingTablePtr> createShaderBindingTable(const ShaderBindingTableDesc&) override { return unexpected(Error::NotSupported); }
@@ -723,29 +706,21 @@ private:
     MemoryStats memoryStats() const noexcept override { return allocator_->stats(); }
     MemoryCapabilities memoryCapabilities() const noexcept override { return mem_->capabilities(); }
     Expected<DefragResult> defragment(const DefragDesc& desc) override {
-        // planDefrag reserves target space and freezes sources.
         auto moves = allocator_->planDefrag(desc.maxMoves);
         if (moves.empty()) return DefragResult{};
-
         uint32_t moved = 0;
         for (auto& mv : moves) {
-            // Find the tracked buffer sitting at move.from.
             D3D11Buffer* target = nullptr;
             for (auto& wb : buffers_) {
                 auto b = wb.lock();
                 if (!b) continue;
-                if (!b->isPlaced()) continue;  // committed buffers cannot be relocated
+                if (!b->isPlaced()) continue;
                 if (b->placement().heap != mv.from.heap) continue;
                 if (b->placement().offset != mv.from.offset) continue;
                 target = b.get();
                 break;
             }
-            if (!target) {
-                // No live buffer at this source: skip, leave reservation to be
-                // released by commit/abort.
-                continue;
-            }
-            // Skip mapped buffers (CPU may be reading/writing them).
+            if (!target) continue;
             if (target->isMapped()) continue;
             ID3D11Buffer* dstParent = mem_->bufferForHeap(mv.to.heap);
             ID3D11Buffer* srcParent = mem_->bufferForHeap(mv.from.heap);
@@ -757,13 +732,10 @@ private:
             box.front = 0; box.back = 1;
             ctx_->CopySubresourceRegion(dstParent, 0, (UINT)mv.to.offset, 0, 0,
                                         srcParent, 0, &box);
-            // Repoint the buffer object at the new block/offset.
             target->adopt(ComPtr<ID3D11Buffer>(dstParent), mv.to);
-            // AddRef so the target block stays alive for this buffer.
             dstParent->AddRef();
             ++moved;
         }
-
         allocator_->commitDefrag(moves);
         DefragResult r{};
         r.movedBuffers = moved;
@@ -774,7 +746,6 @@ private:
     void clearLastError() noexcept override { lastError_ = Error::None; lastErrorDetail_.clear(); }
     void waitIdle() noexcept override { ctx_->Flush(); }
     void* nativeHandle() const noexcept override { return device_.Get(); }
-
     void setQueue(std::shared_ptr<IQueue> q) { queue_ = q; }
     void fail(Error code, const char* function, const char* detail) noexcept {
         lastError_ = code;
@@ -782,28 +753,25 @@ private:
     }
 private:
     ComPtr<ID3D11Device> device_;
-    ID3D11DepthStencilView* lastDsv_ = nullptr;
     ComPtr<ID3D11DeviceContext> ctx_;
     D3D11Memory* mem_ = nullptr;
     std::shared_ptr<mem::ISubAllocator> allocator_;
     DeviceInfo info_{};
     std::shared_ptr<IQueue> queue_;
-    // Tracked sub-allocated buffers for defragmentation relocation.
     std::vector<std::weak_ptr<D3D11Buffer>> buffers_;
     Error lastError_ = Error::None;
     std::string lastErrorDetail_;
 };
 
+// ---- Queue ----
 class D3D11Queue final : public IQueue {
 public:
     D3D11Queue(ID3D11DeviceContext* ctx) : ctx_(ctx) {}
     QueueType type() const noexcept override { return QueueType::Graphics; }
     uint32_t familyIndex() const noexcept override { return 0; }
     void submit(const SubmitDesc& desc) noexcept override {
-        for (auto* cb : desc.commandBuffers) {
-            (void)cb;
-        }
-        if (desc.fence) desc.fence->wait(0); // no-op
+        for (auto* cb : desc.commandBuffers) { (void)cb; }
+        if (desc.fence) desc.fence->wait(0);
     }
     void waitIdle() noexcept override { ctx_->Flush(); }
     void* nativeHandle() const noexcept override { return ctx_; }
@@ -870,4 +838,3 @@ Expected<InstancePtr> createD3D11Instance(const InstanceDesc&) {
 }
 
 } // namespace aether_lumina_rhi::d3d11
-
