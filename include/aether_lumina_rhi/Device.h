@@ -25,7 +25,7 @@ using RayTracingPipelinePtr = std::shared_ptr<IRayTracingPipeline>;
 // ---------------------------------------------------------------------------
 // Descriptors
 // ---------------------------------------------------------------------------
-enum class Backend : uint32_t { Vulkan, D3D12, OpenGL, Null };
+enum class Backend : uint32_t { Vulkan, D3D12, OpenGL, Null, D3D11, OpenGLES };
 
 struct InstanceDesc {
     bool enableValidation = false;
@@ -37,6 +37,11 @@ struct InstanceDesc {
     // VK_MAKE_VERSION(1, 0, 0). Older versions enable the core path and skip
     // features/extensions that require newer Vulkan versions.
     uint32_t vulkanApiVersion = 0;
+    // OpenGL-only: 0 = default (highest available, currently 4.5), otherwise
+    // encoded as major*100 + minor (e.g. 405 = 4.5, 330 = 3.3, 406 = 4.6).
+    // Requested version is a hint: the driver returns the closest available
+    // context and the actual version is reported in DeviceInfo::apiVersion.
+    uint32_t openglApiVersion = 0;
 };
 
 struct DeviceDesc {

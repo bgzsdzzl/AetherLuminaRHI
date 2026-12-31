@@ -321,7 +321,6 @@ private:
     std::string compiler_;
     struct Watch { std::filesystem::path path; ReloadFn callback; std::filesystem::file_time_type lastTime; };
     std::unordered_map<uint64_t, Watch> watches_;
-    uint64_t nextWatchId_ = 1;
     std::mutex mutex_;
 };
 

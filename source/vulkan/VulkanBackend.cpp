@@ -573,7 +573,7 @@ public:
                 value.depthStencil.stencil = stencil;
             } else if (colorIndex < clearColors.size()) {
                 const auto& c = clearColors[colorIndex++];
-                value.color = {c.r, c.g, c.b, c.a};
+                value.color = {{c.r, c.g, c.b, c.a}};
             }
             clears.push_back(value);
         }
@@ -1792,9 +1792,6 @@ public:
             return unexpected(lastError_);
         }
         SwapchainPtr result = std::make_shared<VulkanSwapchain>(state_, desc, surface, handle, chosen.format, extent);
-        VkQueue presentQueue = graphicsQueue_;
-        if (desc.presentQueue) presentQueue = static_cast<VkQueue>(desc.presentQueue->nativeHandle());
-        // // // // result->setPresentQueue(presentQueue); // not available on ISwapchain // not available on ISwapchain // not available on ISwapchain // not available on ISwapchain
         swapchains_.push_back(result);
         return Expected<SwapchainPtr>(SwapchainPtr(std::move(result)));
     }

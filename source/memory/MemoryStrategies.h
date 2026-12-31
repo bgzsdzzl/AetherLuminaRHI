@@ -72,6 +72,8 @@ public:
     void free(const SubAllocation& allocation) override;
     MemoryStats stats() const override;
 
+    SubAllocation allocateDedicated(uint32_t type, uint64_t size, uint64_t alignment) override;
+
     std::vector<DefragMove> planDefrag(uint32_t maxMoves) override;
     void commitDefrag(const std::vector<DefragMove>& moves) override;
     void abortDefrag(const std::vector<DefragMove>& moves) override;
@@ -120,6 +122,8 @@ public:
     void free(const SubAllocation& allocation) override;
     MemoryStats stats() const override;
 
+    SubAllocation allocateDedicated(uint32_t type, uint64_t size, uint64_t alignment) override;
+
 private:
     struct Block {
         void* heap = nullptr;
@@ -150,6 +154,8 @@ public:
     SubAllocation allocate(uint32_t type, uint64_t size, uint64_t alignment) override;
     void free(const SubAllocation& allocation) override;
     MemoryStats stats() const override;
+
+    SubAllocation allocateDedicated(uint32_t type, uint64_t size, uint64_t alignment) override;
 
     std::vector<DefragMove> planDefrag(uint32_t maxMoves) override;
     void commitDefrag(const std::vector<DefragMove>& moves) override;

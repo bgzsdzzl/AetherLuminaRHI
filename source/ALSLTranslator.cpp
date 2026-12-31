@@ -6,7 +6,6 @@
 
 #include <cctype>
 #include <cstring>
-#include <fstream>
 #include <sstream>
 
 namespace aether_lumina_rhi {
@@ -23,10 +22,6 @@ std::string trim(const std::string& s) noexcept {
     return s.substr(a, b - a);
 }
 
-bool startsWith(const std::string& s, const std::string& p) noexcept {
-    return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
-}
-
 // Replace every occurrence of `from` with `to` in `s`.
 std::string replaceAll(std::string s, const std::string& from,
                        const std::string& to) noexcept {
@@ -37,15 +32,6 @@ std::string replaceAll(std::string s, const std::string& from,
         pos += to.size();
     }
     return s;
-}
-
-// Read a file into a string.
-std::string readFile(const char* path) noexcept {
-    if (!path) return {};
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return {};
-    return {std::istreambuf_iterator<char>(file),
-            std::istreambuf_iterator<char>()};
 }
 
 // ---------------------------------------------------------------------------

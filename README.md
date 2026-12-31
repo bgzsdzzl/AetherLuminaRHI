@@ -8,7 +8,9 @@
 |---|---|---|---|
 | **Vulkan** | GLSL → SPIR-V | Windows / Linux | ✅ 完成 |
 | **D3D12** | HLSL → DXIL | Windows | ✅ 完成 |
-| **OpenGL** | GLSL | Windows (WGL) / Linux (GLX) | ✅ 完成 |
+| **OpenGL** | GLSL | Windows (WGL) / Linux (GLX) | ✅ 完成（3.3/4.0/4.1/4.3/4.5/4.6 版本选择 via `InstanceDesc::openglApiVersion`） |
+| **D3D11** | HLSL → DXBC (`D3DCompile`) | Windows (MSVC only) | 🔧 0.4 原型（buffer/texture/pipeline/compute/copy/defrag；无 swapchain/光追） |
+| **OpenGL ES** | GLSL ES | Linux (libEGL) / Windows (ANGLE EGL) | 🔧 0.4 独立后端（`source/gles/`，EGL/GLES 运行时 `dlopen`/`LoadLibrary` 查找系统库，未安装时返回 `NotSupported`；库本身不 link 新依赖） |
 
 着色器源码在公共层不绑定单一语言：`ShaderDesc` 携带 `source` / `code` 与 `ShaderLanguage`（`GLSL` / `HLSL` / **ALS**，以及 `SPIR-V` / `DXIL` 预编译字节码），各后端自行编译其原生字节码。新增 **ALSL**（Aether Lumina Shading Language）作为统一源码抽象，通过 `ALSLTranslator` 转译为 HLSL 或 GLSL，再由后端编译为 DXIL / GLSL。
 变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
@@ -17,7 +19,7 @@
 
 | 层 | 内容 |
 |---|---|
-| 公共 API | 抽象接口 + `shared_ptr` 句柄、强类型 `Flags<T>`、`Expected<T>` 错误模型、`Backend` 枚举（Vulkan / D3D12 / OpenGL / Null） |
+| 公共 API | 抽象接口 + `shared_ptr` 句柄、强类型 `Flags<T>`、`Expected<T>` 错误模型、`Backend` 枚举（Vulkan / D3D12 / OpenGL / **D3D11** / Null） |
 | 设备层 | `IInstance` / `IAdapter` / `IDevice` / `IQueue`（Graphics、Compute、Transfer）/ `ISwapchain`（Win32 / X11） |
 | 资源层 | Buffer（映射、初始数据上传）、Texture、TextureView、Sampler、Shader（`shaderLanguage()` 语言标识） |
 | 描述与管线 | BindGroupLayout / BindGroup、RenderPass、Framebuffer、Graphics / Compute Pipeline |
@@ -30,7 +32,7 @@
 | 着色器 | `ShaderDesc` 统一源码/字节码 + `ShaderLanguage`；D3D12 用 dxc 把 HLSL/ALS 编译为 DXIL；OpenGL 用驱动编译器把 GLSL/ALS 编译为 program；Vulkan 用 glslang/dxc 把 GLSL/HLSL 编译为 SPIR-V；Shader 反射；运行时编译 + HotShader 热重载 |
 | 平台 | Windows（Win32 + D3D12 12.1 + OpenGL WGL）、Linux 原生 + WSL（X11/Xlib + Vulkan + OpenGL GLX） |
 
-**后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12` 或 `Backend::OpenGL`。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；OpenGL 需要 OpenGL 4.5 驱动。
+**后端选择**：`InstanceDesc::preferredBackend` = `Backend::Vulkan`、`Backend::D3D12`、`Backend::OpenGL`、`Backend::D3D11`（仅 Windows MSVC）或 `Backend::OpenGLES`（Linux / Android）。OpenGL 支持通过 `InstanceDesc::openglApiVersion`（编码 `major*100+minor`，0 = 默认）请求 3.3/4.0/4.1/4.3/4.5/4.6 等版本，驱动返回最接近的可用上下文，实际版本在 `DeviceInfo::apiVersion` 中报告。D3D12 严格使用 **D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，只在 Windows 编译；D3D11 为 0.4 原型，仅 MSVC（MinGW 缺 `d3d11.h`/`d3dcompiler.h` 与导入库），链接 `d3d11 d3dcompiler`；OpenGL 需要 OpenGL 4.5+ 驱动；OpenGL ES 是独立后端（`source/gles/`），EGL/GLES 函数在运行时通过系统 EGL 库（Linux `libEGL.so.1`，Android 系统 libEGL）`dlopen` 查找，**库本身不 link 新依赖**，系统无 EGL 时 `createInstance(Backend::OpenGLES)` 返回 `NotSupported`。Windows 不提供 GLES（无系统 EGL）。
 
 Vulkan 版本可用 `InstanceDesc::vulkanApiVersion` 指定（0 = 1.3，例如 `0x01000000` = 1.0、`0x01010000` = 1.1）。1.2+ 启用 buffer device address / 光追；1.1 使用 `VK_KHR_buffer_device_address`；1.0 只走 core 特性，不启用需要更高版本的扩展。
 
@@ -41,6 +43,7 @@ include/aether_lumina_rhi/   公共头文件（Core/Resources/Pipeline/Command/D
 source/                      Core.cpp、Factory.cpp、HighLevel.cpp、Backends.h
 source/vulkan/               VulkanBackend.cpp、VulkanRayTracing.cpp
 source/d3d12/                D3D12Backend.cpp（Windows 仅）
+source/d3d11/                D3D11Backend.cpp、D3D11Memory.cpp（Windows MSVC 仅，0.4 原型）
 source/opengl/               OpenGLBackend.cpp（WGL/GLX）
 source/ALSLTranslator.cpp    ALSL → HLSL / GLSL 转译器
 shaders/                     GLSL + HLSL 源码及已编译的 .spv / .dxil
@@ -69,10 +72,10 @@ ctest --test-dir build --output-on-failure
 .\tools\test.ps1 All            # 运行 core + render 测试
 ```
 
-### Windows（MSVC，Vulkan + D3D12）
+### Windows（MSVC，Vulkan + D3D12 + D3D11）
 
 ```powershell
-# 需 VS2022/2026 + Windows SDK + Vulkan SDK
+# 需 VS2022/2026 + Windows SDK + Vulkan SDK；D3D11 仅 MSVC（MinGW 缺 d3d11.h/d3dcompiler.h）
 cmake -S . -B build-msvc -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
 cmake --build build-msvc
 ctest --test-dir build-msvc --output-on-failure
@@ -88,6 +91,38 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
+
+### Android（OpenGL ES，需 Android NDK）
+
+在拥有 Android NDK 的 Linux / macOS / Windows 主机上交叉编译，生成 APK：
+
+```bash
+# 1. Build the RHI shared library for Android (arm64-v8a example)
+export ANDROID_NDK=/path/to/android-ndk
+cmake -S . -B build/android \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/Toolchain-android.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DRHI_BUILD_TESTS=OFF -DRHI_BUILD_EXAMPLES=OFF
+cmake --build build/android -j$(nproc)
+
+# 2. Build the example app (links the prebuilt RHI .so)
+cmake -S android/app/src/main/cpp -B android/app/src/main/cpp/build \
+  -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-21 \
+  -DRHI_LIBRARY=$(pwd)/build/android/libaether_lumina_rhi.so \
+  -DRHI_INCLUDE=$(pwd)/include \
+  -DRHI_SOURCE=$(pwd)/source \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build android/app/src/main/cpp/build -j$(nproc)
+
+# 3. Package APK via Gradle (requires gradle + Android SDK)
+cd android
+./gradlew assembleDebug
+# -> android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+GLES 后端在运行时通过 `dlopen("libEGL.so.1")` 查找系统 EGL，库本身不 link `libEGL`/`libGLESv2`，因此不需要在 CMake 中追加新库依赖。
 
 ### CMake Presets
 
@@ -148,9 +183,11 @@ withSimpleRenderPass(cmd, pass.get(), framebuffer.get(), area, clearColors,
 
 - **Ubuntu**：g++ + Vulkan + OpenGL（GLX）
 - **Windows (MinGW)**：g++ + Vulkan + D3D12 + OpenGL（WGL）
-- **Windows (MSVC)**：cl + Vulkan + D3D12
+- **Windows (MSVC)**：cl + Vulkan + D3D12 + D3D11（原型）
+- OpenGL ES：Linux `libEGL.so.1` / Android 系统 libEGL，运行时 `dlopen`，库不 link 新依赖。Windows 不提供 GLES。CI 不强制（需平台 EGL）。
+- Android：用 `cmake/Toolchain-android.cmake` + Android NDK 交叉编译，见 `android/` 目录。
 
-每次 push / pull request 自动执行 `cmake 配置 → 构建 → ctest`，`test_core` 与 `test_render` 必须 0 failure。发版通过 push tag `vX.Y.Z` 触发（CI 自动创建 Release，不直接调用 Releases API）。
+每次 push / pull request 自动执行严格校验：仓库对象格式与提交签名、文本与工作流静态检查、源码着色器编译、`/WX` 与 `-Werror` 编译、`ctest` 与断言数量/像素回读验证；任何失败都会阻断合并。push 带签名的 tag `vX.Y.Z` 时触发发版。
 
 ## 运行示例
 
@@ -201,9 +238,12 @@ device->waitIdle();
 |---|---|---|
 | `test_core` | 10551 | 0 |
 | `test_render` (D3D12 + Vulkan) | 574 | 0 |
+| `test_render` (D3D11 原型) | 设备/buffer/memory/defrag 可编译，GPU 测试待接入 | — |
+| OpenGL 版本选择 | 3.3/4.0/4.1/4.3/4.5/4.6 context 创建，`DeviceInfo::apiVersion` 报告实际版本 | — |
+| OpenGL ES (`Backend::OpenGLES`) | 独立后端，运行时加载系统 EGL；未安装返回 `NotSupported`，库不 link 新依赖 | — |
 | 构建 | 0 error（警告按编译器/平台不同） | — |
 
-三端（MSVC / MinGW / WSL）构建 + `ctest` 均通过。
+三端（MSVC / MinGW / WSL）构建 + `ctest` 均通过。D3D11 仅 MSVC 验证通过（`ctest` 2/2，D3D11 后端编译进库但 `test_render` 尚未加入 D3D11 分支）。OpenGL 版本选择在 MSVC 下编译通过（GPU context 创建需显示器环境，ctest 为纯单元测试不覆盖）。
 
 ---
 

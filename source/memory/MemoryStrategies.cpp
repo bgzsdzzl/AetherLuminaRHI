@@ -924,6 +924,25 @@ UsedRange* LinearRingSubAllocator::findUsed(Block& block, uint64_t offset) {
 }
 
 // ---------------------------------------------------------------------------
+// Dedicated allocations (used by D3D11 constant buffers, which cannot be
+// bound with an offset). Same accounting as the size-threshold path.
+// ---------------------------------------------------------------------------
+SubAllocation FreeListSubAllocator::allocateDedicated(uint32_t type, uint64_t size, uint64_t alignment) {
+    (void)alignment;
+    return makeDedicated(platform_, type, size);
+}
+
+SubAllocation LinearRingSubAllocator::allocateDedicated(uint32_t type, uint64_t size, uint64_t alignment) {
+    (void)alignment;
+    return makeDedicated(platform_, type, size);
+}
+
+SubAllocation BuddySubAllocator::allocateDedicated(uint32_t type, uint64_t size, uint64_t alignment) {
+    (void)alignment;
+    return makeDedicated(platform_, type, size);
+}
+
+// ---------------------------------------------------------------------------
 // Strategy factory
 // ---------------------------------------------------------------------------
 std::unique_ptr<ISubAllocator> makeSubAllocator(IPlatformHeap* platform, const AllocatorDesc& desc) {

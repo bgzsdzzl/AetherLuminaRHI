@@ -8,272 +8,403 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-env:
-  BUILD_TYPE: Release
-
-# Build jobs only need read access; the release job explicitly requests
-# contents:write below (GITHUB_TOKEN is read-only by default).
+# All jobs start read-only; only the release job escalates.
 permissions:
   contents: read
 
-# The repository uses extensions.objectFormat=sha256, and GitHub serves it as
-# a SHA-256 remote. actions/checkout initializes its working clone with the
-# default SHA-1 object format, so it fails with:
-#   fatal: mismatched algorithms: client sha1; server sha256
-# We therefore do NOT use actions/checkout: we explicitly install a
-# SHA-256-capable git, then `git init --object-format=sha256` and fetch
-# manually (all refs, so history/tags are complete).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+env:
+  BUILD_TYPE: Release
+  RHI_CI_STRICT: '1'
+  RHI_WARNINGS_AS_ERRORS: 'ON'
+  RHI_REQUIRE_SHADER_TOOLS: 'ON'
+  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
 
 jobs:
-  # ---------------- Linux: GCC + Vulkan + OpenGL ----------------
-  linux-gcc:
+  # ---------------- Repository integrity & strict static policy ----------------
+  strict-checks:
+    name: Strict repository checks
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - name: Install/Update Git (SHA-256 support)
-        run: |
-          # Explicit install: never rely on the runner's preinstalled git.
-          sudo apt-get update || true
-          sudo apt-get install -y software-properties-common || true
-          sudo add-apt-repository -y ppa:git-core/ppa || true
-          sudo apt-get update || true
-          sudo apt-get install -y git || true
-
-          verify_s256() {
-            "$1" init --object-format=sha256 "$RUNNER_TEMP/sha256-check" 2>/dev/null
-            local rc=$?
-            rm -rf "$RUNNER_TEMP/sha256-check"
-            return $rc
-          }
-
-          if verify_s256 /usr/bin/git && verify_s256 "$(command -v git)"; then
-            echo "OK: /usr/bin/git supports SHA-256 ($(/usr/bin/git --version))"
-            echo "OK: PATH git supports SHA-256 ($(git --version))"
-          else
-            echo "ERROR: installed git does not support SHA-256" >&2
-            exit 1
-          fi
-      - name: Checkout (SHA-256 repo)
+      - name: Checkout (SHA-256)
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -e .git ]; then rm -rf .git; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
           git init --object-format=sha256
-          git remote remove origin 2>/dev/null || true
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-
-          pr_ref=()
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            pr_ref=( "+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge" )
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          target="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" )
+            target="$PR_HEAD_SHA"
           fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$target"
+          test "$(git rev-parse HEAD)" = "$target"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
+      - name: Run strict checks
+        shell: bash
+        run: bash .github/scripts/strict-checks.sh
 
-          git -c protocol.version=2 fetch --no-recurse-submodules origin \
-            "+refs/heads/*:refs/remotes/origin/*" \
-            "+refs/tags/*:refs/tags/*" \
-            "${pr_ref[@]}"
-          git checkout -f "$GITHUB_SHA"
-
-          fmt="$(git rev-parse --show-object-format)"
-          echo "checked out ${GITHUB_SHA} (object format: ${fmt})"
-          test "$fmt" = "sha256"
+  # ---------------- Linux: GCC + Vulkan (lavapipe) + OpenGL ----------------
+  linux-gcc:
+    name: Linux GCC (Release, -Werror, GPU)
+    needs: strict-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          target="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" )
+            target="$PR_HEAD_SHA"
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$target"
+          test "$(git rev-parse HEAD)" = "$target"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install dependencies
+        shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libvulkan-dev libgl1-mesa-dev libx11-dev
-      - name: Configure CMake
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build cmake libvulkan-dev libgl1-mesa-dev \
+            libx11-dev glslang-tools mesa-vulkan-drivers
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
       - name: Build
-        run: cmake --build build -j$(nproc)
-      - name: Run tests
-        run: ctest --test-dir build --output-on-failure
+        shell: bash
+        run: cmake --build build -j"$(nproc)"
+      - name: Strict shader compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          for s in triangle.vert triangle.frag copy.comp; do
+            glslangValidator -V --target-env vulkan1.1 "shaders/$s" -o "$RUNNER_TEMP/$s.spv"
+          done
+          for s in raygen.rgen miss.rmiss closesthit.rchit; do
+            glslangValidator -V --target-env vulkan1.2 "shaders/$s" -o "$RUNNER_TEMP/$s.spv"
+          done
+      - name: Verify tests (GPU required)
+        shell: bash
+        run: bash .github/scripts/verify-tests.sh build 10000 300 1
 
-  # ---------------- Windows: MSVC + Vulkan + D3D12 ----------------
+  # ---------------- Linux: Clang + Vulkan (lavapipe) + OpenGL ----------------
+  linux-clang:
+    name: Linux Clang (Release, -Werror, GPU)
+    needs: strict-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          target="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" )
+            target="$PR_HEAD_SHA"
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$target"
+          test "$(git rev-parse HEAD)" = "$target"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
+      - name: Install dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang ninja-build cmake libvulkan-dev libgl1-mesa-dev \
+            libx11-dev glslang-tools mesa-vulkan-drivers
+      - name: Configure
+        shell: bash
+        env:
+          CC: clang
+          CXX: clang++
+        run: cmake -S . -B build-clang -G Ninja -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+      - name: Build
+        shell: bash
+        run: cmake --build build-clang -j"$(nproc)"
+      - name: Verify tests (GPU required)
+        shell: bash
+        run: bash .github/scripts/verify-tests.sh build-clang 10000 300 1
+
+  # ---------------- Linux: shared library + install + C ABI consumer ----------------
+  linux-shared-install:
+    name: Linux shared library + install smoke
+    needs: strict-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - name: Checkout (SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
+          git init --object-format=sha256
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          target="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" )
+            target="$PR_HEAD_SHA"
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$target"
+          test "$(git rev-parse HEAD)" = "$target"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
+      - name: Install dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build cmake libvulkan-dev libgl1-mesa-dev \
+            libx11-dev glslang-tools mesa-vulkan-drivers
+      - name: Configure shared
+        shell: bash
+        run: cmake -S . -B build-shared -G Ninja -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DRHI_SHARED=ON
+      - name: Build
+        shell: bash
+        run: cmake --build build-shared -j"$(nproc)"
+      - name: Verify shared build tests
+        shell: bash
+        run: bash .github/scripts/verify-tests.sh build-shared 10000 300 1
+      - name: Install and consume exported package
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/rhi-install"
+          cmake --install build-shared --prefix "$prefix"
+          test -f "$prefix/lib/cmake/AetherLuminaRHI/AetherLuminaRHIConfig.cmake"
+          test -f "$prefix/include/aether_lumina_rhi/capi.h"
+          cc -std=c11 -Wall -Wextra -Werror examples/c_api_smoke.c \
+            -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" \
+            -laether_lumina_rhi -lstdc++ -o "$RUNNER_TEMP/c_api_smoke"
+          LD_LIBRARY_PATH="$prefix/lib" "$RUNNER_TEMP/c_api_smoke"
+
+  # ---------------- Windows: MSVC + Vulkan SDK + D3D12 + D3D11 ----------------
   windows-msvc:
+    name: Windows MSVC (/WX, DXIL)
+    needs: strict-checks
     runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - name: Install/Update Git (SHA-256 support)
-        shell: pwsh
+      - name: Checkout (SHA-256)
+        shell: bash
         run: |
-          # Force-install the latest Git for Windows (SHA-256 capable) and use
-          # its explicit path, instead of relying on the runner default.
-          choco install git --no-progress --accept-license -y --force
-          $gitCmd = Join-Path $env:ProgramFiles 'Git\cmd'
-          Add-Content -Path $env:GITHUB_PATH -Value $gitCmd
-          $git = Join-Path $gitCmd 'git.exe'
-          & $git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-check"
-          if ($LASTEXITCODE -ne 0) { throw "git lacks SHA-256 support" }
-          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-check"
-          & $git --version
-      - name: Checkout (SHA-256 repo)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $work = $env:GITHUB_WORKSPACE
-          if (Test-Path (Join-Path $work '.git')) {
-            Remove-Item -Recurse -Force (Join-Path $work '.git')
-          }
-
-          # Fail fast if the PATH git cannot create SHA-256 repos.
-          git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-verify"
-          if ($LASTEXITCODE -ne 0) { throw "PATH git lacks SHA-256 support" }
-          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-verify"
-
+          set -euo pipefail
+          git --version
+          probe="$RUNNER_TEMP/rhi-sha256-probe"
+          rm -rf "$probe"
+          git init --object-format=sha256 "$probe"
+          rm -rf "$probe"
+          rm -rf .git
           git init --object-format=sha256
-          git remote remove origin 2>$null
-          git remote add origin "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git"
-
-          $pr_ref = @()
-          if ("${{ github.event_name }}" -eq "pull_request") {
-            $pr_ref = @("+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge")
-          }
-
-          git -c protocol.version=2 fetch --no-recurse-submodules origin "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" $pr_ref
-          git checkout -f $env:GITHUB_SHA
-
-          $fmt = git rev-parse --show-object-format
-          Write-Output "checked out $env:GITHUB_SHA (object format: $fmt)"
-          if ($fmt -ne 'sha256') { throw "expected sha256 object format, got '$fmt'" }
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          target="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" )
+            target="$PR_HEAD_SHA"
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$target"
+          test "$(git rev-parse HEAD)" = "$target"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install Vulkan SDK
+        shell: bash
         run: |
+          set -euo pipefail
           choco install vulkan-sdk -y --no-progress
-          # choco sets the machine-wide VULKAN_SDK, but running steps never see
-          # it; export it for the rest of the job so find_package(Vulkan) works.
-          $sdk = Get-ChildItem 'C:\VulkanSDK' -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          if (-not $sdk) { throw "Vulkan SDK not found under C:\VulkanSDK" }
-          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
-          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
-          Write-Output "Vulkan SDK: $($sdk.FullName)"
-        shell: pwsh
-      - name: Setup MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
-      - name: Configure CMake (MSVC)
-        run: cmake -S . -B build-msvc -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
-        shell: pwsh
+          sdk="$(ls -d /c/VulkanSDK/* 2>/dev/null | sort -V | tail -n 1)"
+          [ -n "$sdk" ] || { echo "Vulkan SDK not found under C:\\VulkanSDK" >&2; exit 1; }
+          echo "VULKAN_SDK=$(cygpath -w "$sdk")" >> "$GITHUB_ENV"
+          echo "$(cygpath -w "$sdk")\\Bin" >> "$GITHUB_PATH"
+          "$sdk/Bin/dxc.exe" --version | head -n 2
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - name: Configure (MSVC)
+        shell: bash
+        run: cmake -S . -B build-msvc -G "NMake Makefiles" -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
       - name: Build
+        shell: bash
         run: cmake --build build-msvc
-        shell: pwsh
-      - name: Run tests
-        run: ctest --test-dir build-msvc --output-on-failure
-        shell: pwsh
+      - name: Strict DXIL compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          dxc -T vs_6_1 -E VSMain shaders/triangle.hlsl -Fo "$RUNNER_TEMP/triangle_vs.dxil"
+          dxc -T ps_6_1 -E PSMain shaders/triangle.hlsl -Fo "$RUNNER_TEMP/triangle_ps.dxil"
+          dxc -T cs_6_1 -E CSMain shaders/copy.hlsl -Fo "$RUNNER_TEMP/copy_cs.dxil"
+          dxc -T lib_6_3 shaders/raytracing.hlsl -Fo "$RUNNER_TEMP/raytracing.dxil"
+      - name: Verify tests
+        shell: bash
+        run: bash .github/scripts/verify-tests.sh build-msvc 10000 20 0
 
-  # ---------------- Windows: MinGW + Vulkan + D3D12 + OpenGL ----------------
+  # ---------------- Windows: MinGW + Vulkan SDK + D3D12 + OpenGL ----------------
   windows-mingw:
+    name: Windows MinGW (-Werror)
+    needs: strict-checks
     runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - name: Install/Update Git (SHA-256 support)
-        shell: pwsh
+      - name: Checkout (SHA-256)
+        shell: bash
         run: |
-          choco install git --no-progress --accept-license -y --force
-          $gitCmd = Join-Path $env:ProgramFiles 'Git\cmd'
-          Add-Content -Path $env:GITHUB_PATH -Value $gitCmd
-          $git = Join-Path $gitCmd 'git.exe'
-          & $git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-check"
-          if ($LASTEXITCODE -ne 0) { throw "git lacks SHA-256 support" }
-          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-check"
-          & $git --version
-      - name: Checkout (SHA-256 repo)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $work = $env:GITHUB_WORKSPACE
-          if (Test-Path (Join-Path $work '.git')) {
-            Remove-Item -Recurse -Force (Join-Path $work '.git')
-          }
-
-          git init --object-format=sha256 "$env:RUNNER_TEMP/sha256-verify"
-          if ($LASTEXITCODE -ne 0) { throw "PATH git lacks SHA-256 support" }
-          Remove-Item -Recurse -Force "$env:RUNNER_TEMP/sha256-verify"
-
+          set -euo pipefail
+          git --version
+          probe="$RUNNER_TEMP/rhi-sha256-probe"
+          rm -rf "$probe"
+          git init --object-format=sha256 "$probe"
+          rm -rf "$probe"
+          rm -rf .git
           git init --object-format=sha256
-          git remote remove origin 2>$null
-          git remote add origin "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git"
-
-          $pr_ref = @()
-          if ("${{ github.event_name }}" -eq "pull_request") {
-            $pr_ref = @("+refs/pull/${{ github.event.number }}/merge:refs/remotes/pull/${{ github.event.number }}/merge")
-          }
-
-          git -c protocol.version=2 fetch --no-recurse-submodules origin "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" $pr_ref
-          git checkout -f $env:GITHUB_SHA
-
-          $fmt = git rev-parse --show-object-format
-          Write-Output "checked out $env:GITHUB_SHA (object format: $fmt)"
-          if ($fmt -ne 'sha256') { throw "expected sha256 object format, got '$fmt'" }
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fetch=( "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*" )
+          target="$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            fetch+=( "+refs/pull/${{ github.event.number }}/head:refs/remotes/pull/${{ github.event.number }}/head" )
+            target="$PR_HEAD_SHA"
+          fi
+          git -c protocol.version=2 fetch --no-recurse-submodules origin "${fetch[@]}"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          git checkout -f "$target"
+          test "$(git rev-parse HEAD)" = "$target"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
       - name: Install MinGW and Vulkan SDK
+        shell: bash
         run: |
+          set -euo pipefail
           choco install mingw -y --no-progress
           choco install vulkan-sdk -y --no-progress
-          # choco sets the machine-wide VULKAN_SDK, but running steps never see
-          # it; export it for the rest of the job so find_package(Vulkan) works.
-          $sdk = Get-ChildItem 'C:\VulkanSDK' -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          if (-not $sdk) { throw "Vulkan SDK not found under C:\VulkanSDK" }
-          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
-          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
-          Write-Output "Vulkan SDK: $($sdk.FullName)"
-        shell: pwsh
-      - name: Configure CMake (MinGW)
-        run: cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
-        shell: pwsh
+          sdk="$(ls -d /c/VulkanSDK/* 2>/dev/null | sort -V | tail -n 1)"
+          [ -n "$sdk" ] || { echo "Vulkan SDK not found under C:\\VulkanSDK" >&2; exit 1; }
+          echo "VULKAN_SDK=$(cygpath -w "$sdk")" >> "$GITHUB_ENV"
+          echo "$(cygpath -w "$sdk")\\Bin" >> "$GITHUB_PATH"
+          echo "C:\\ProgramData\\mingw64\\mingw64\\bin" >> "$GITHUB_PATH"
+      - name: Configure (MinGW)
+        shell: bash
+        run: cmake -S . -B build-mingw -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
       - name: Build
-        run: cmake --build build -j4
-        shell: pwsh
-      - name: Run tests
-        run: ctest --test-dir build --output-on-failure
-        shell: pwsh
+        shell: bash
+        run: cmake --build build-mingw -j4
+      - name: Verify tests
+        shell: bash
+        run: bash .github/scripts/verify-tests.sh build-mingw 10000 20 0
 
-  # ---------------- Release: push tag vX.Y.Z ----------------
+  # ---------------- Release (push signed tag vX.Y.Z) ----------------
   release:
-    needs: [linux-gcc, windows-msvc, windows-mingw]
+    name: Create GitHub Release
+    needs: [strict-checks, linux-gcc, linux-clang, linux-shared-install, windows-msvc, windows-mingw]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
     steps:
-      - name: Install/Update Git (SHA-256 support)
-        run: |
-          sudo apt-get update || true
-          sudo apt-get install -y software-properties-common || true
-          sudo add-apt-repository -y ppa:git-core/ppa || true
-          sudo apt-get update || true
-          sudo apt-get install -y git || true
-
-          verify_s256() {
-            "$1" init --object-format=sha256 "$RUNNER_TEMP/sha256-check" 2>/dev/null
-            local rc=$?
-            rm -rf "$RUNNER_TEMP/sha256-check"
-            return $rc
-          }
-
-          if verify_s256 /usr/bin/git && verify_s256 "$(command -v git)"; then
-            echo "OK: /usr/bin/git supports SHA-256 ($(/usr/bin/git --version))"
-            echo "OK: PATH git supports SHA-256 ($(git --version))"
-          else
-            echo "ERROR: installed git does not support SHA-256" >&2
-            exit 1
-          fi
-      - name: Checkout (SHA-256 repo)
+      - name: Checkout (SHA-256)
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -e .git ]; then rm -rf .git; fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gnupg
+          rm -rf .git
           git init --object-format=sha256
-          git remote remove origin 2>/dev/null || true
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git -c protocol.version=2 fetch --no-recurse-submodules origin \
-            "+refs/heads/*:refs/remotes/origin/*" \
-            "+refs/tags/*:refs/tags/*"
+            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*"
+          test "$(git rev-parse --show-object-format)" = "sha256"
           git checkout -f "$GITHUB_SHA"
-
-          fmt="$(git rev-parse --show-object-format)"
-          echo "checked out ${GITHUB_SHA} (object format: ${fmt})"
-          test "$fmt" = "sha256"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Verify GPG signatures
+        shell: bash
+        run: bash .github/scripts/verify-signatures.sh
+      - name: Validate release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Invalid release tag: $GITHUB_REF_NAME" >&2; exit 1;
+          }
+          echo "Release tag: $GITHUB_REF_NAME"
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           generate_release_notes: true
         env:
