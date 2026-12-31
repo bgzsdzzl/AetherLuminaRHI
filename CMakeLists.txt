@@ -105,7 +105,7 @@ endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # GLESBackend declares the full set of runtime-loaded GLenum constants.
-    set_source_files_properties(source/gles/GLESBackend.cpp PROPERTIES COMPILE_OPTIONS "-Wno-unused-const-variable;-Wno-unused-but-set-global")
+    set_source_files_properties(source/gles/GLESBackend.cpp PROPERTIES COMPILE_OPTIONS "-Wno-unused-const-variable")
 endif()
 
 target_include_directories(aether_lumina_rhi

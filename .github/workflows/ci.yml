@@ -250,10 +250,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          choco install git --no-progress --accept-license -y --force
-          echo "$PROGRAMFILES\\Git\\cmd" >> "$GITHUB_PATH"
-          export PATH="$(cygpath -u "$PROGRAMFILES")/Git/cmd:$PATH"
           git --version
+          probe="$RUNNER_TEMP/rhi-sha256-probe"
+          rm -rf "$probe"
+          git init --object-format=sha256 "$probe"
+          rm -rf "$probe"
           rm -rf .git
           git init --object-format=sha256
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
@@ -314,10 +315,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          choco install git --no-progress --accept-license -y --force
-          echo "$PROGRAMFILES\\Git\\cmd" >> "$GITHUB_PATH"
-          export PATH="$(cygpath -u "$PROGRAMFILES")/Git/cmd:$PATH"
           git --version
+          probe="$RUNNER_TEMP/rhi-sha256-probe"
+          rm -rf "$probe"
+          git init --object-format=sha256 "$probe"
+          rm -rf "$probe"
           rm -rf .git
           git init --object-format=sha256
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"

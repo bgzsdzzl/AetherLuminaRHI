@@ -226,12 +226,12 @@ static EGLProcTerminate egl_Terminate = nullptr;
 static EGLProcChooseConfig egl_ChooseConfig = nullptr;
 static EGLProcCreateContext egl_CreateContext = nullptr;
 static EGLProcMakeCurrent egl_MakeCurrent = nullptr;
-static EGLProcSwapBuffers egl_SwapBuffers = nullptr;
-static EGLProcDestroySurface egl_DestroySurface = nullptr;
-static EGLProcCreateWindowSurface egl_CreateWindowSurface = nullptr;
+[[maybe_unused]] static EGLProcSwapBuffers egl_SwapBuffers = nullptr;
+[[maybe_unused]] static EGLProcDestroySurface egl_DestroySurface = nullptr;
+[[maybe_unused]] static EGLProcCreateWindowSurface egl_CreateWindowSurface = nullptr;
 static EGLProcBindAPI egl_BindAPI = nullptr;
-static EGLProcGetError egl_GetError = nullptr;
-static EGLProcQueryString egl_QueryString = nullptr;
+[[maybe_unused]] static EGLProcGetError egl_GetError = nullptr;
+[[maybe_unused]] static EGLProcQueryString egl_QueryString = nullptr;
 static EGLProcGetProcAddress egl_GetProcAddress = nullptr;
 
 // ===========================================================================
