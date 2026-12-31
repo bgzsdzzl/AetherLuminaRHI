@@ -642,9 +642,13 @@ public:
                 auto t = std::make_shared<D3D11Texture>(td, tex);
                 textures_.push_back(t);
                 auto v = std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, nullptr, nullptr);
-                // create RTV for present
+                // create RTV
+                ComPtr<ID3D11Device> dev;
+                sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
                 ComPtr<ID3D11RenderTargetView> rtv;
-                // need device; store via factory? We'll create RTV lazily below is not possible without device.
+                if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
+                // rebuild view with rtv
+                v = std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, rtv, nullptr);
                 views_.push_back(v);
             }
         }
