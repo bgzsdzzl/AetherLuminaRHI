@@ -19,8 +19,18 @@ done < <(git ls-files -z source include)
 
 echo "== 3. Text hygiene (LF, no trailing whitespace, EOF newline, no BOM) =="
 grep -qx '\* text=auto eol=lf' .gitattributes || fail ".gitattributes must enforce LF"
-tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
+tmp_work="$(mktemp)"
+tmp_staged="$(mktemp)"
+trap 'rm -f "$tmp_work" "$tmp_staged"' EXIT
+
+check_file_content() {
+    local content_file="$1" label="$2"
+    grep -Iq . "$content_file" || return 0
+    LC_ALL=C grep -q $'\r' "$content_file" && fail "CRLF line ending: $label"
+    LC_ALL=C grep -nE '[[:blank:]]+$' "$content_file" && fail "trailing whitespace: $label"
+    [ -n "$(tail -c 1 "$content_file")" ] && fail "missing final newline: $label"
+    [ "$(head -c 3 "$content_file" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ] && fail "UTF-8 BOM: $label"
+}
 while IFS= read -r -d '' f; do
     case "$f" in
         third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
@@ -29,17 +39,16 @@ while IFS= read -r -d '' f; do
     if [ -L "$f" ]; then
         fail "symlink tracked in repository: $f"
     fi
-    # 优先读暂存区（即将被 git commit 存储的内容）；新文件未暂存时回退工作区。
-    # `git show :$f` 不会因工作区删除而失败，因此未暂存的删除不会中止检查。
-    if ! git show ":$f" > "$tmp" 2>/dev/null; then
-        cat "$f" > "$tmp" || continue
+    # 工作区检查：覆盖未暂存修改与未跟踪文件。
+    if [ -f "$f" ] && ! [ -L "$f" ]; then
+        cat "$f" > "$tmp_work" || continue
+        check_file_content "$tmp_work" "$f (worktree)" || exit 1
     fi
-    grep -Iq . "$tmp" || continue
-    LC_ALL=C grep -q $'\r' "$tmp" && fail "CRLF line ending: $f"
-    LC_ALL=C grep -nE '[[:blank:]]+$' "$tmp" && fail "trailing whitespace: $f"
-    [ -n "$(tail -c 1 "$tmp")" ] && fail "missing final newline: $f"
-    [ "$(head -c 3 "$tmp" | od -An -tx1 | tr -d ' \n')" = "efbbbf" ] && fail "UTF-8 BOM: $f"
-done < <(git ls-files -z)
+    # 暂存区检查：覆盖部分暂存导致暂存区与工作区不一致时的卫生问题。
+    if git show ":$f" > "$tmp_staged" 2>/dev/null; then
+        check_file_content "$tmp_staged" "$f (staged)" || exit 1
+    fi
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
 echo "== 4. Forbidden defensive wording =="
 # UTF-8 byte sequences for the two prohibited Chinese terms, written as hex
@@ -61,7 +70,7 @@ while IFS= read -r -d '' f; do
             fail "prohibited wording in $f (working tree)"
         fi
     fi
-done < <(git ls-files -z)
+done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
 echo "== 5. Workflow strictness =="
 for wf in .github/workflows/*.yml; do

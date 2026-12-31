@@ -55,8 +55,18 @@ else
     elif git rev-parse --verify main >/dev/null 2>&1; then
         local_base="$(git rev-parse --verify main^{commit})"
     fi
-    if [ -n "$local_base" ] && git merge-base --is-ancestor "$local_base" "$GITHUB_SHA" 2>/dev/null; then
-        commits="$(git rev-list "${local_base}..${GITHUB_SHA}")"
+    if [ -n "$local_base" ]; then
+        if git merge-base --is-ancestor "$local_base" "$GITHUB_SHA" 2>/dev/null; then
+            commits="$(git rev-list "${local_base}..${GITHUB_SHA}")"
+        else
+            # 分叉分支：以合并基点为范围起点，验证分支上所有待检查提交。
+            mb="$(git merge-base "$local_base" "$GITHUB_SHA" 2>/dev/null || true)"
+            if [ -n "$mb" ]; then
+                commits="$(git rev-list "${mb}..${GITHUB_SHA}")"
+            else
+                commits="$GITHUB_SHA"
+            fi
+        fi
     else
         commits="$GITHUB_SHA"
     fi

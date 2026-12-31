@@ -97,7 +97,7 @@ glslangValidator -V --target-env vulkan1.1 shaders/copy.comp -o /tmp/copy.comp.s
 - [ ] 工作区干净，分支基于最新的 `main`。
 - [ ] 构建 0 error / 0 warning（严格警告模式）。
 - [ ] `ctest` 2/2 通过；`test_core` 与 `test_render` 0 failure（如环境无 GPU，记录跳过原因）。
-- [ ] 如修改着色器，重新编译并更新 `shaders/*.spv` / `*.dxil`；CI 会复核。
+- [ ] 如修改着色器，重新编译并更新 `shaders/*.spv` / `*.dxil`，**并同步更新 `tests/embedded_shaders.h` / `tests/embedded_shaders_d3d12.h`**；`test_render` 加载的是嵌入式头，不更新会导致测试使用陈旧着色器；CI 仅校验 committed 二进制非空且源码可编译，不比对嵌入式头与最新源码。
 - [ ] 如修改公共 API / 头文件 / 示例，更新 `CHANGELOG.md` 与相关文档。
 - [ ] 提交已签名（`git commit -S`）。
 - [ ] 运行等价的严格检查：Linux/WSL 执行 `bash .github/scripts/strict-checks.sh`（未设 `GITHUB_WORKSPACE` 时会自动回退到当前 git 仓库根目录）；Windows 请在 Git Bash 中运行等价检查。
