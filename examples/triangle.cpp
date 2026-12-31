@@ -168,17 +168,17 @@ int main(int argc, char** argv) {
     const bool useD3D12 = instanceDesc.preferredBackend == Backend::D3D12;
     const bool useOpenGL = instanceDesc.preferredBackend == Backend::OpenGL;
     const char* vertexFile = useD3D12 ? "shaders/d3d12_triangle_vs.dxil"
-        : useOpenGL ? "shaders/triangle.vert.glsl" : "shaders/triangle.vert.spv";
+        : useOpenGL ? "shaders/triangle.vert" : "shaders/triangle.vert.spv";
     const char* fragmentFile = useD3D12 ? "shaders/d3d12_triangle_ps.dxil"
-        : useOpenGL ? "shaders/triangle.frag.glsl" : "shaders/triangle.frag.spv";
+        : useOpenGL ? "shaders/triangle.frag" : "shaders/triangle.frag.spv";
     auto vertexBytes = readFile(vertexFile);
     auto fragmentBytes = readFile(fragmentFile);
     if (vertexBytes.empty() || fragmentBytes.empty()) {
         auto buildPath = [&](const char* name) { return std::string(shaderDir) + "/" + name; };
         vertexBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_vs.dxil"
-            : useOpenGL ? "triangle.vert.glsl" : "triangle.vert.spv").c_str());
+            : useOpenGL ? "triangle.vert" : "triangle.vert.spv").c_str());
         fragmentBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_ps.dxil"
-            : useOpenGL ? "triangle.frag.glsl" : "triangle.frag.spv").c_str());
+            : useOpenGL ? "triangle.frag" : "triangle.frag.spv").c_str());
     }
     if (vertexBytes.empty() || fragmentBytes.empty()) {
         std::fprintf(stderr, "Missing shaders; run the shader build step first\n");

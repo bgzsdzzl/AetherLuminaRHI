@@ -6,7 +6,7 @@
 
 - [ ] 已阅读 [`CONTRIBUTING.md`](.github/CONTRIBUTING.md)
 - [ ] 代码已通过本地构建与测试（`cmake --build .` + `ctest`）
-- [ ] 提交已签名（`git commit -S`，使用 CI 接受的 GPG 密钥：维护者签名子密钥 fingerprint `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`（主密钥 key ID `985AF91085CDF437`，邮箱 `300779389+bgzsdzzl@users.noreply.github.com`），或 GitHub web-flow 密钥用于 UI merge/squash；Fork 仓库的 PR 提交可用任意有效 GPG 签名，合并时由维护者 squash merge 并由 GitHub web-flow 签名；其他未签名的提交会被 CI 拒绝）
+- [ ] 提交已签名（`git commit -S`，使用配置的 GPG 密钥；合并时由维护者 squash merge，squash commit 由 GitHub web-flow 签名）
 - [ ] 未使用脚本语言（核心库为纯 C++20，`tools/` 为 PowerShell 辅助脚本）
 - [ ] 已更新 `CHANGELOG.md`（如有用户可见变更）
 - [ ] 提交消息遵循 `type: 描述` 格式（例如 `feat: add OpenGL backend`）

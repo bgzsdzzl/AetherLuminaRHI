@@ -8,7 +8,7 @@
 - **各后端使用原生着色器语言**：D3D12 = HLSL/DXIL，OpenGL = GLSL，Vulkan = GLSL/SPIR-V，OpenGL ES = GLSL ES。公共层不强制单一语言，通过 `ShaderDesc` + `ShaderLanguage`（GLSL/HLSL/ALS）抽象。
 - **D3D12 严格使用 D3D_FEATURE_LEVEL_12.1 / ID3D12Device2**，不升级到 12.2。
 - **仓库对象格式为 SHA-256**（`git init --object-format=sha256`），不再使用 SHA-1。
-- **提交签名**：使用 `git commit -S` 并配置 GPG 签名密钥（`git config user.signingkey`）。维护者的主密钥 key ID 是 `985AF91085CDF437`，签名子密钥 fingerprint 是 `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`；CI 的 `verify-signatures.sh` 在 push 到 `main` 时校验签名子密钥 fingerprint `32EF872A6D9EF4FAB79ED82C26C925F9F345F179`（邮箱 `300779389+bgzsdzzl@users.noreply.github.com`）以及 GitHub web-flow 密钥 `B5690EEEBB952194`。**在 PR 事件上，GitHub 原生校验各提交签名，CI 不再强制维护者密钥，避免阻塞外部贡献者的 Fork PR；合并时由维护者 squash merge，squash commit 由 GitHub web-flow 签名并再次通过 CI。**用其他密钥签名的提交在 push 到 main 时会被 CI 拒绝并阻塞合并。外部贡献者无需持有维护者私钥：Fork 仓库的 PR 由维护者审查后 squash merge，squash commit 由 GitHub web-flow 签名，CI 接受该签名。在 Fork 仓库上提交前，请确认你的提交者邮箱与你要使用的密钥匹配。
+- **提交签名**：使用 `git commit -S` 并配置 GPG 签名密钥（`git config user.signingkey`）。合并到 `main` 时由维护者 squash merge，squash commit 由 GitHub web-flow 签名；分支保护策略确保只有已签名的提交才能合并。在 Fork 仓库上提交前，请确认你的提交者邮箱与你要使用的密钥匹配。
 
 ## 发版流程
 
