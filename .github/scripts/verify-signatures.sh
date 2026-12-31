@@ -78,12 +78,8 @@ fi
 count=0
 while IFS= read -r sha; do
     [ -n "$sha" ] || continue
-    # PR 事件：GitHub 原生校验 PR 提交签名，CI 仅确认提交存在并由 squash merge 后的
-    # web-flow 提交在 push 到 main 时再执行密钥白名单校验，避免阻塞外部贡献者的 Fork PR。
-    if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-        count=$((count + 1))
-        continue
-    fi
+    # PR 事件与 push 事件均对所有提交执行签名验证与 signer 允许列表检查；
+    # 只有 squash merge 后的 web-flow 提交在 push 到 main 时会以 GitHub 密钥签名。
     git verify-commit "$sha" || fail "unsigned or invalid commit $sha"
     author="$(git log -1 --format=%ae "$sha")"
     fpr="$(git log -1 --format=%GF "$sha")"
@@ -104,19 +100,36 @@ while IFS= read -r sha; do
 done <<< "$commits"
 echo "GPG verified $count commit(s)"
 
+tag_signer_fpr() {
+    local tag="$1"
+    local tag_type
+    tag_type="$(git cat-file -t "$tag" 2>/dev/null || true)"
+    local fpr=""
+    if [ "$tag_type" = "tag" ]; then
+        # Annotated tag: parse signer fingerprint from git verify-tag -v output.
+        local out
+        out="$(git verify-tag -v "$tag" 2>&1 || true)"
+        fpr="$(printf '%s' "$out" | grep -oE 'using [A-Z0-9]+ key [0-9A-F]{16,40}' | tail -1 | sed 's/.*key //' || true)"
+    else
+        # Lightweight tag: check the commit it points to.
+        fpr="$(git log -1 --format=%GF "${tag}^{commit}" 2>/dev/null || true)"
+    fi
+    printf '%s' "$fpr"
+}
+
 if [ -n "${GITHUB_REF:-}" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-    tag_fpr="$(git log -1 --format=%GF "$GITHUB_REF_NAME" 2>/dev/null || true)"
+    tag="$(basename "${GITHUB_REF}")"
+    tag_fpr="$(tag_signer_fpr "$tag")"
     case "$tag_fpr" in
         *"$expected_fpr"*|*"$github_fpr"*) ;;
-        *) fail "tag $GITHUB_REF_NAME signed by untrusted key $tag_fpr" ;;
+        *) fail "tag $tag signed by untrusted key $tag_fpr" ;;
     esac
-    git verify-tag "$GITHUB_REF_NAME" || fail "unsigned or invalid tag $GITHUB_REF_NAME"
-    echo "GPG verified tag $GITHUB_REF_NAME"
+    git verify-tag "$tag" || fail "unsigned or invalid tag $tag"
+    echo "GPG verified tag $tag"
 elif [ -z "${GITHUB_REF:-}" ]; then
-    # 枚举所有指向 GITHUB_SHA 的 v* 标签，验证每一个发行标签的签名者。
     while IFS= read -r tag; do
         [ -n "$tag" ] || continue
-        tag_fpr="$(git log -1 --format=%GF "$tag" 2>/dev/null || true)"
+        tag_fpr="$(tag_signer_fpr "$tag")"
         case "$tag_fpr" in
             *"$expected_fpr"*|*"$github_fpr"*) ;;
             *) fail "tag $tag signed by untrusted key $tag_fpr" ;;

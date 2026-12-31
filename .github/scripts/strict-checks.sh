@@ -15,13 +15,17 @@ while IFS= read -r -d '' f; do
         *.cpp|*.h|*.hpp|*.c) ;;
         *) fail "non C/C++ file in core tree: $f" ;;
     esac
-done < <(git ls-files -z source include)
+done < <(git ls-files -z source include; git ls-files --others --exclude-standard -z source include)
 
 echo "== 3. Text hygiene (LF, no trailing whitespace, EOF newline, no BOM) =="
 grep -qx '\* text=auto eol=lf' .gitattributes || fail ".gitattributes must enforce LF"
 tmp_work="$(mktemp)"
 tmp_staged="$(mktemp)"
-trap 'rm -f "$tmp_work" "$tmp_staged"' EXIT
+index_snap="$(mktemp)"
+trap 'rm -f "$tmp_work" "$tmp_staged" "$index_snap"' EXIT
+
+# 捕获固定的索引快照，避免并发暂存导致检查绕过。
+git ls-files --stage > "$index_snap"
 
 check_file_content() {
     local content_file="$1" label="$2"
@@ -51,15 +55,16 @@ while IFS= read -r -d '' f; do
     case "$f" in
         third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
     esac
-    # 暂存区检查：始终执行，不因工作区读失败而跳过。
-    if git show ":$f" > "$tmp_staged" 2>/dev/null; then
+    # 暂存区检查：使用固定索引快照中的 blob，read failure 作为失败（不静默跳过）。
+    staged_sha="$(grep -F $'\t'"$f" "$index_snap" | head -1 | cut -d' ' -f2 || true)"
+    if [ -n "$staged_sha" ]; then
+        git cat-file -p "$staged_sha" > "$tmp_staged" 2>/dev/null || fail "cannot read staged blob for $f"
         check_file_content "$tmp_staged" "$f (staged)" || exit 1
     fi
     # 工作区检查：覆盖未暂存修改与未跟踪文件。
     if [ -f "$f" ] && ! [ -L "$f" ]; then
-        if cat "$f" > "$tmp_work" 2>/dev/null; then
-            check_file_content "$tmp_work" "$f (worktree)" || exit 1
-        fi
+        cat "$f" > "$tmp_work" 2>/dev/null || fail "cannot read worktree file $f"
+        check_file_content "$tmp_work" "$f (worktree)" || exit 1
     fi
 done < <(git ls-files -z; git ls-files --others --exclude-standard -z)
 
@@ -80,8 +85,10 @@ while IFS= read -r -d '' f; do
     case "$f" in
         .github/gpg/*|third_party/*|*.spv|*.dxil|*.bin) continue ;;
     esac
-    # 检查暂存区（即将被提交的内容），工作区读失败不得导致 staged 检查被跳过。
-    if git show ":$f" > "$tmp_staged" 2>/dev/null; then
+    # 检查暂存区：使用固定索引快照中的 blob，read failure 作为失败。
+    staged_sha="$(grep -F $'\t'"$f" "$index_snap" | head -1 | cut -d' ' -f2 || true)"
+    if [ -n "$staged_sha" ]; then
+        git cat-file -p "$staged_sha" > "$tmp_staged" 2>/dev/null || fail "cannot read staged blob for $f"
         if LC_ALL=C grep -nE "$w1|$w2" "$tmp_staged"; then
             fail "prohibited wording in $f (staged)"
         fi

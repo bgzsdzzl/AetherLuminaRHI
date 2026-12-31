@@ -39,10 +39,10 @@ target_include_directories(native-render PRIVATE
 
 target_link_libraries(native-render PRIVATE
     ${RHI_LIBRARY}
-    ANDROID::EGL
-    ANDROID::GLESv2
-    ANDROID::log
-    ANDROID::native_window
+    ${ANDROID_EGL}
+    ${ANDROID_GLESv2}
+    ${ANDROID_LOG}
+    ${ANDROID_NATIVE_WINDOW}
 )
 
 # On Android the GLES backend loads libEGL/libGLESv2 at runtime via dlopen,
