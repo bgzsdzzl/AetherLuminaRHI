@@ -212,8 +212,6 @@ int main(int argc, char** argv) {
         fsDesc.language = useD3D12 ? ShaderLanguage::DXIL : ShaderLanguage::SPIRV;
     }
     auto fs = device->createShader(fsDesc).valueOr(nullptr);
-    auto vs = device->createShader(vsDesc).valueOr(nullptr);
-    auto fs = device->createShader(fsDesc).valueOr(nullptr);
 
     const Extent2D extent = swapchain->extent();
     AttachmentDesc attachment{};
