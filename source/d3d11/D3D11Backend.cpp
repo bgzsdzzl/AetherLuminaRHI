@@ -202,7 +202,8 @@ public:
     ID3D11VertexShader* vs() const noexcept { return vs_.Get(); }
     ID3D11PixelShader* ps() const noexcept { return ps_.Get(); }
     ID3D11ComputeShader* cs() const noexcept { return cs_.Get(); }
-    ID3D11InputLayout* il() const noexcept { return il_.Get(); }
+    uint32_t vertexStride() const noexcept { return vertexStride_; }
+    void setVertexStride(uint32_t v) noexcept { vertexStride_ = v; }
 private:
     bool compute_ = false;
     std::vector<BindGroupLayoutPtr> layouts_;
@@ -211,6 +212,7 @@ private:
     ComPtr<ID3D11PixelShader> ps_;
     ComPtr<ID3D11ComputeShader> cs_;
     ComPtr<ID3D11InputLayout> il_;
+    uint32_t vertexStride_ = 0;
 };
 
 // ---- Command buffer (immediate context) ----
@@ -226,6 +228,7 @@ public:
     void endRenderPass() noexcept override {}
     void bindPipeline(IPipeline* pipeline) noexcept override {
         auto* p = static_cast<D3D11Pipeline*>(pipeline);
+        currentPipeline_ = p;
         if (p->isCompute()) ctx_->CSSetShader(p->cs(), nullptr, 0);
         else {
             ctx_->VSSetShader(p->vs(), nullptr, 0);
@@ -235,10 +238,11 @@ public:
     }
     void bindVertexBuffers(uint32_t, std::span<IBuffer* const> buffers, std::span<const uint64_t> offsets) noexcept override {
         std::vector<ID3D11Buffer*> bufs; std::vector<UINT> strs; std::vector<UINT> offs;
+        UINT stride = currentPipeline_ ? currentPipeline_->vertexStride() : 0;
         for (size_t i = 0; i < buffers.size(); ++i) {
             auto* b = static_cast<D3D11Buffer*>(buffers[i]);
             bufs.push_back(b->resource());
-            strs.push_back(0);
+            strs.push_back(stride ? stride : 0);
             offs.push_back(static_cast<UINT>(i < offsets.size() ? offsets[i] : 0));
         }
         ctx_->IASetVertexBuffers(0, (UINT)bufs.size(), bufs.data(), strs.data(), offs.data());
@@ -324,6 +328,7 @@ if (FAILED(dev->CreateTexture2D(&sd, nullptr, &staging))) continue;
     void* nativeHandle() const noexcept override { return (void*)ctx_; }
 private:
     ID3D11DeviceContext* ctx_ = nullptr;
+    D3D11Pipeline* currentPipeline_ = nullptr;
     bool recording_ = false;
 };
 
@@ -518,7 +523,9 @@ public:
         ComPtr<ID3D11InputLayout> il;
         if (!elems.empty())
             device_->CreateInputLayout(elems.data(), (UINT)elems.size(), vs->code(), vs->codeSize(), &il);
-        return std::make_shared<D3D11Pipeline>(false, desc.bindGroupLayouts, desc.pushConstantSize, vsh, psh, nullptr, il);
+        auto pipe = std::make_shared<D3D11Pipeline>(false, desc.bindGroupLayouts, desc.pushConstantSize, vsh, psh, nullptr, il);
+        for (const auto& vb : desc.vertexBuffers) { if (vb.stride > 0) { pipe->setVertexStride(vb.stride); break; } }
+        return pipe;
     }
     Expected<PipelinePtr> createComputePipeline(const ComputePipelineDesc& desc) override {
         const D3D11Shader* cs = static_cast<const D3D11Shader*>(desc.shader);
