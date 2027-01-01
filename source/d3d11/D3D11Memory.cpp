@@ -75,22 +75,31 @@ void* D3D11Memory::createHeapEx(uint64_t size, uint32_t type, UINT misc) {
         // Dedicated constant buffer, CPU-writable (DYNAMIC).
         bindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cpuAccess = D3D11_CPU_ACCESS_WRITE;
-    } else {
+    } else if (type == 1) {
+        // DYNAMIC upload pool: no UAV bind flags (D3D11 rejects dynamic UAV
+        // buffers); storage UAVs live in the DEFAULT (type 0) pool.
+        bindFlags = (D3D11_BIND_FLAG)(D3D11_BIND_VERTEX_BUFFER |
+                                      D3D11_BIND_INDEX_BUFFER |
+                                      D3D11_BIND_SHADER_RESOURCE);
+        cpuAccess = D3D11_CPU_ACCESS_WRITE;
+    } else if (type == 2) {
         // Note: D3D11 has no COPY_SOURCE/COPY_DEST bind flags (unlike D3D12);
         // STAGING blocks must keep BindFlags == 0 or CreateBuffer fails.
-        // READBACK (type 2) allows both READ and WRITE so image readback can
-        // fill the buffer CPU-side before the caller maps it for READ.
-        bindFlags = type == 2 ? (D3D11_BIND_FLAG)0
-            : (D3D11_BIND_FLAG)(D3D11_BIND_VERTEX_BUFFER |
-                               D3D11_BIND_INDEX_BUFFER |
-                               D3D11_BIND_SHADER_RESOURCE |
-                               D3D11_BIND_UNORDERED_ACCESS);
-        cpuAccess = type == 1 ? D3D11_CPU_ACCESS_WRITE
-                     : type == 2 ? (D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE)
-                                 : 0;
+        // READBACK allows both READ and WRITE so image readback can fill the
+        // buffer CPU-side before the caller maps it for READ.
+        bindFlags = (D3D11_BIND_FLAG)0;
+        cpuAccess = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+    } else {
+        // DEFAULT general pool (type 0): full bindability incl. storage UAVs.
+        bindFlags = (D3D11_BIND_FLAG)(D3D11_BIND_VERTEX_BUFFER |
+                                      D3D11_BIND_INDEX_BUFFER |
+                                      D3D11_BIND_SHADER_RESOURCE |
+                                      D3D11_BIND_UNORDERED_ACCESS);
+        cpuAccess = 0;
     }
+    // Constant buffers require a 16-byte-aligned ByteWidth.
     const UINT byteWidth = (type == 3 || type == 4)
-        ? static_cast<UINT>((size + 3) & ~3ull) : static_cast<UINT>(size);
+        ? static_cast<UINT>((size + 15) & ~15ull) : static_cast<UINT>(size);
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = byteWidth;
     desc.Usage = usage;

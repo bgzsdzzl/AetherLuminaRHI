@@ -131,8 +131,36 @@ DXGI_FORMAT toDxgi(Format format) noexcept {
 }
 
 bool isDepthFormat(Format format) noexcept {
+    // S8Uint is stencil-only but still binds as a depth-stencil target in
+    // D3D11 (backed by a packed depth-stencil DXGI format, see toDxgi).
     return format == Format::D16Unorm || format == Format::D32Float
-        || format == Format::D24UnormS8Uint || format == Format::D32FloatS8Uint;
+        || format == Format::D24UnormS8Uint || format == Format::D32FloatS8Uint
+        || format == Format::S8Uint;
+}
+
+// Typeless resource format for a depth format, required so the same texture
+// can carry a depth-stencil view and a shader-resource view for sampling.
+DXGI_FORMAT typelessFor(Format format) noexcept {
+    switch (format) {
+        case Format::D16Unorm: return DXGI_FORMAT_R16_TYPELESS;
+        case Format::D32Float: return DXGI_FORMAT_R32_TYPELESS;
+        case Format::D24UnormS8Uint: return DXGI_FORMAT_R24G8_TYPELESS;
+        case Format::D32FloatS8Uint: return DXGI_FORMAT_R32G8X24_TYPELESS;
+        case Format::S8Uint: return DXGI_FORMAT_R24G8_TYPELESS; // packed layout via D24S8
+        default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+// Shader-resource view format matching a typeless depth resource.
+DXGI_FORMAT depthSrvFormat(Format format) noexcept {
+    switch (format) {
+        case Format::D16Unorm: return DXGI_FORMAT_R16_UNORM;
+        case Format::D32Float: return DXGI_FORMAT_R32_FLOAT;
+        case Format::D24UnormS8Uint: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+        case Format::D32FloatS8Uint: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+        case Format::S8Uint: return DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+        default: return DXGI_FORMAT_UNKNOWN;
+    }
 }
 
 D3D11_PRIMITIVE_TOPOLOGY toD3D11Topology(PrimitiveTopology topology) noexcept {
@@ -156,7 +184,7 @@ D3D11_CULL_MODE toD3D11Cull(CullMode mode) noexcept {
         case CullMode::None: return D3D11_CULL_NONE;
         case CullMode::Front: return D3D11_CULL_FRONT;
         case CullMode::Back: return D3D11_CULL_BACK;
-        case CullMode::FrontAndBack: return D3D11_CULL_BACK;  // nearest D3D11 equivalent
+        // FrontAndBack is rejected at pipeline creation (D3D11 has no such mode).
         default: return D3D11_CULL_NONE;
     }
 }
@@ -164,7 +192,7 @@ D3D11_CULL_MODE toD3D11Cull(CullMode mode) noexcept {
 D3D11_FILL_MODE toD3D11Fill(FillMode mode) noexcept {
     switch (mode) {
         case FillMode::Wireframe: return D3D11_FILL_WIREFRAME;
-        case FillMode::Points: return D3D11_FILL_WIREFRAME;  // no point fill in D3D11
+        // Point fill is rejected at pipeline creation (D3D11 has no such mode).
         case FillMode::Solid:
         default: return D3D11_FILL_SOLID;
     }
@@ -230,9 +258,9 @@ class D3D11Buffer final : public IBuffer {
 public:
     D3D11Buffer(const BufferDesc& desc, ComPtr<ID3D11Buffer> resource,
                 mem::SubAllocation placement, bool placed,
-                D3D11Memory* mem, std::shared_ptr<mem::ISubAllocator> allocator)
+                std::shared_ptr<D3D11Memory> mem, std::shared_ptr<mem::ISubAllocator> allocator)
         : desc_(desc), resource_(std::move(resource)), placement_(placement),
-          placed_(placed), mem_(mem),
+          placed_(placed), mem_(std::move(mem)),
           allocator_(std::move(allocator)) {}
     ~D3D11Buffer() override {
         mapped_ = nullptr;
@@ -268,32 +296,38 @@ public:
     bool isMapped() const noexcept { return mapped_ != nullptr; }
     // Lazily created UAV/SRV views for StorageBuffer bindings. D3D11 has no
     // buffer view stride in the API, so views use the same 4-byte structure
-    // stride convention as the D3D12 descriptor arrays. Views honor both the
-    // sub-allocation offset inside the parent block and (for entries with a
-    // range) the bind-group entry offset.
-    ID3D11UnorderedAccessView* uav() const { return uavAt(0); }
-    ID3D11UnorderedAccessView* uavAt(uint64_t entryOffset) const {
-        auto& view = uavs_[entryOffset];
+    // stride convention as the D3D12 descriptor arrays. Views honor the
+    // sub-allocation offset inside the parent block plus the bind-group
+    // entry's offset and range (range 0 = remaining buffer bytes).
+    ID3D11UnorderedAccessView* uav() const { return uavAt(0, 0); }
+    ID3D11UnorderedAccessView* uavAt(uint64_t entryOffset, uint64_t entryRange) const {
+        const uint64_t remaining = entryOffset < desc_.size ? desc_.size - entryOffset : 0;
+        const uint64_t range = entryRange && entryRange < remaining ? entryRange : remaining;
+        const uint64_t key = entryOffset | (range << 32);
+        auto& view = uavs_[key];
         if (!view && device_ && resource_) {
             D3D11_UNORDERED_ACCESS_VIEW_DESC d{};
             d.Format = DXGI_FORMAT_R32_UINT;
             d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
             d.Buffer.FirstElement = static_cast<UINT>((placement_.offset + entryOffset) / 4);
-            d.Buffer.NumElements = static_cast<UINT>((desc_.size - entryOffset) / 4);
+            d.Buffer.NumElements = static_cast<UINT>(range / 4);
             if (SUCCEEDED(device_->CreateUnorderedAccessView(resource_.Get(), &d, &view)))
                 return view.Get();
         }
         return view.Get();
     }
-    ID3D11ShaderResourceView* srv() const { return srvAt(0); }
-    ID3D11ShaderResourceView* srvAt(uint64_t entryOffset) const {
-        auto& view = srvs_[entryOffset];
+    ID3D11ShaderResourceView* srv() const { return srvAt(0, 0); }
+    ID3D11ShaderResourceView* srvAt(uint64_t entryOffset, uint64_t entryRange) const {
+        const uint64_t remaining = entryOffset < desc_.size ? desc_.size - entryOffset : 0;
+        const uint64_t range = entryRange && entryRange < remaining ? entryRange : remaining;
+        const uint64_t key = entryOffset | (range << 32);
+        auto& view = srvs_[key];
         if (!view && device_ && resource_) {
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};
             d.Format = DXGI_FORMAT_R32_UINT;
             d.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
             d.Buffer.FirstElement = static_cast<UINT>((placement_.offset + entryOffset) / 4);
-            d.Buffer.NumElements = static_cast<UINT>((desc_.size - entryOffset) / 4);
+            d.Buffer.NumElements = static_cast<UINT>(range / 4);
             if (SUCCEEDED(device_->CreateShaderResourceView(resource_.Get(), &d, &view)))
                 return view.Get();
         }
@@ -315,7 +349,9 @@ private:
     mem::SubAllocation placement_{};
     bool placed_ = false;
 
-    D3D11Memory* mem_ = nullptr;
+    // Shared ownership: a buffer may outlive its device, so the memory facade
+    // (and the platform heap the allocator points at) stays alive with it.
+    std::shared_ptr<D3D11Memory> mem_;
     std::shared_ptr<mem::ISubAllocator> allocator_;
     mutable ComPtr<ID3D11Device> device_;
     mutable std::unordered_map<uint64_t, ComPtr<ID3D11UnorderedAccessView>> uavs_;
@@ -496,8 +532,9 @@ struct D3D11Framebuffer : IFramebuffer {
 // ---- Swapchain ----
 class D3D11Swapchain final : public ISwapchain {
 public:
-    D3D11Swapchain(ComPtr<IDXGISwapChain1> sc, uint32_t w, uint32_t h, Format fmt, uint32_t count)
-        : sc_(std::move(sc)), w_(w), h_(h), fmt_(fmt), count_(count) {
+    D3D11Swapchain(ComPtr<IDXGISwapChain1> sc, uint32_t w, uint32_t h, Format fmt, uint32_t count,
+                   PresentMode presentMode)
+        : sc_(std::move(sc)), w_(w), h_(h), fmt_(fmt), count_(count), presentMode_(presentMode) {
         ComPtr<ID3D11Device> dev; sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
         for (uint32_t i = 0; i < count_; ++i) {
             ComPtr<ID3D11Texture2D> tex;
@@ -532,7 +569,15 @@ public:
     void present(uint32_t imageIndex, std::span<ISemaphore* const>) noexcept override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (imageIndex >= count_) return; // ignore invalid indices
-        sc_->Present(1, 0); // D3D11 selects the back buffer itself
+        // The caller must present the image returned by the last acquire (the
+        // index rotation in acquireNextImage keeps the two in step); DXGI then
+        // flips its own current back buffer.
+        // Sync interval from the requested present mode: Immediate tears,
+        // every other mode vsyncs. A failed Present keeps the rotation so the
+        // caller can retry the same index; the HRESULT is surfaced through
+        // GetLastError-style diagnostics via DXGI debug layer.
+        const UINT interval = presentMode_ == PresentMode::Immediate ? 0u : 1u;
+        lastPresentHr_ = sc_->Present(interval, 0);
     }
     ITextureView* getImageView(uint32_t i) noexcept override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -549,9 +594,13 @@ public:
         if (w == 0 || h == 0) return unexpected(Error::InvalidArgument);
         std::lock_guard<std::mutex> lock(mutex_);
         // DXGI requires every back-buffer reference released before
-        // ResizeBuffers; drop the old textures/views first.
-        views_.clear();
+        // ResizeBuffers. Move the old wrappers to a retired list so raw
+        // pointers handed out by getImage/getImageView stay alive until the
+        // NEXT resize completes (they must not dangle mid-use).
+        retiredTextures_ = std::move(textures_);
+        retiredViews_ = std::move(views_);
         textures_.clear();
+        views_.clear();
         if (FAILED(sc_->ResizeBuffers(count_, w, h, toDxgi(fmt_), 0))) {
             valid_ = false;
             return unexpected(Error::OutOfMemory);
@@ -583,6 +632,8 @@ public:
         w_ = w; h_ = h;
         textures_ = std::move(textures);
         views_ = std::move(views);
+        // A retry after a failed resize is usable again once rebuilt.
+        valid_ = true;
         return {};
     }
     void* nativeHandle() const noexcept override { return sc_.Get(); }
@@ -593,10 +644,16 @@ private:
     uint32_t count_;
     uint32_t current_ = 0;
     bool valid_ = true;
+    PresentMode presentMode_ = PresentMode::Fifo;
+    HRESULT lastPresentHr_ = S_OK;
     // Serializes acquire/present/image access against resize.
     mutable std::mutex mutex_;
     std::vector<std::shared_ptr<D3D11Texture>> textures_;
     std::vector<std::shared_ptr<D3D11TextureView>> views_;
+    // Previous generation kept alive so already-returned raw pointers survive
+    // until the next resize completes.
+    std::vector<std::shared_ptr<D3D11Texture>> retiredTextures_;
+    std::vector<std::shared_ptr<D3D11TextureView>> retiredViews_;
 };
 
 // ---- Command buffer (immediate context) ----
@@ -626,76 +683,71 @@ UINT subresourceOf(const TextureDesc& td, uint32_t mip, uint32_t layer) noexcept
 
 class D3D11CommandBuffer final : public ICommandBuffer {
 public:
-    D3D11CommandBuffer(ID3D11Device* dev, ID3D11DeviceContext* ctx)
-        : ctx_(ctx), device_(dev) {}
-    void begin(Flags<CommandBufferUsage>) noexcept override { recording_ = true; }
+    D3D11CommandBuffer(ID3D11Device* dev, ID3D11DeviceContext* ctx,
+                       std::shared_ptr<std::mutex> ctxMutex)
+        : ctx_(ctx), device_(dev), ctxMutex_(std::move(ctxMutex)) {}
+    // The immediate context is a single shared execution resource: all
+    // command-buffer operations serialize on the device-wide lock so commands
+    // issued from different threads cannot interleave mid-pass.
+    [[nodiscard]] auto lockContext() const { return std::lock_guard<std::mutex>(*ctxMutex_); }
+    void begin(Flags<CommandBufferUsage>) noexcept override {
+        auto lk = lockContext();
+        recording_ = true;
+    }
     void end() noexcept override {
+        auto lk = lockContext();
         recording_ = false;
     }
     bool isRecording() const noexcept override { return recording_; }
-    void reset() noexcept override {}
-    void beginRenderPass(IRenderPass*, IFramebuffer* fb, const Rect2D&,
+    void reset() noexcept override {
+        auto lk = lockContext();
+    }
+    void beginRenderPass(IRenderPass*, IFramebuffer* fb, const Rect2D& renderArea,
                          std::span<const Color4f> clearColors, float clearDepth,
                          uint32_t clearStencil) noexcept override {
+        auto lk = lockContext();
         auto* f = fb ? static_cast<D3D11Framebuffer*>(fb->nativeHandle()) : nullptr;
         if (!f || !ctx_) return;
-        // Bind the RTVs in the active subpass's colorAttachments order (null
-        // placeholders keep the OM slot mapping intact). Only the first subpass
-        // is materialized on this backend; nextSubpass() is a no-op.
-        std::vector<ID3D11RenderTargetView*> rtvs;
-        std::vector<uint32_t> rtvAttachments; // subpass slot -> pass attachment index
-        if (f->d.renderPass && !f->d.renderPass->desc().subpasses.empty()) {
-            const auto& subpass = f->d.renderPass->desc().subpasses.front();
-            rtvs.resize(subpass.colorAttachments.size(), nullptr);
-            rtvAttachments.resize(subpass.colorAttachments.size(), 0);
-            for (size_t s = 0; s < subpass.colorAttachments.size(); ++s) {
-                const uint32_t att = subpass.colorAttachments[s];
-                if (att < f->rtvs.size()) {
-                    rtvs[s] = f->rtvs[att];
-                    rtvAttachments[s] = att;
-                }
-            }
-        } else {
-            for (size_t i = 0; i < f->rtvs.size(); ++i) rtvs.push_back(f->rtvs[i]);
-        }
-        ID3D11DepthStencilView* dsv = nullptr;
-        for (auto* dv : f->dvs) if (dv) { dsv = dv; break; }
-        if (!rtvs.empty() || dsv)
-            ctx_->OMSetRenderTargets((UINT)rtvs.size(), rtvs.empty() ? nullptr : rtvs.data(), dsv);
-
-        const size_t passCount = f->d.renderPass ? f->d.renderPass->desc().attachments.size() : 0;
-        const auto* pass = f->d.renderPass ? f->d.renderPass->desc().attachments.data() : nullptr;
-        // Clear colors are indexed by color attachment, not by pass attachment:
-        // depth/stencil attachments do not consume a clear color.
-        uint32_t colorIndex = 0;
-        // Note: D3D11 Clear* always clear the whole view. Vulkan's loadOp=Clear
-        // only defines content inside the render area (outside is undefined),
-        // so a full clear is a conforming implementation of that contract.
-        for (size_t s = 0; s < rtvs.size(); ++s) {
-            const uint32_t att = rtvAttachments[s];
-            if (!rtvs[s] || !pass || att >= passCount || pass[att].loadOp != AttachmentLoadOp::Clear) continue;
-            Color4f color = pass[att].clearColor;
-            if (colorIndex < clearColors.size()) color = clearColors[colorIndex];
-            ++colorIndex;
-            float c[4] = { color.r, color.g, color.b, color.a };
-            ctx_->ClearRenderTargetView(rtvs[s], c);
-        }
-        for (size_t i = 0; i < passCount && i < f->dvs.size(); ++i) {
-            if (!f->dvs[i] || !pass || pass[i].loadOp != AttachmentLoadOp::Clear) continue;
-            ctx_->ClearDepthStencilView(f->dvs[i],
-                static_cast<UINT>((D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL).raw()),
-                clearDepth, static_cast<UINT8>(clearStencil));
-        }
+        framebuffer_ = f;
+        subpassIndex_ = 0;
+        // The render area defines the region affected by this pass: seed the
+        // viewport and scissor from it so draws cannot touch other pixels.
+        D3D11_VIEWPORT vp{ static_cast<float>(renderArea.offset.x),
+                           static_cast<float>(renderArea.offset.y),
+                           static_cast<float>(renderArea.extent.width),
+                           static_cast<float>(renderArea.extent.height), 0.f, 1.f };
+        D3D11_RECT r{ static_cast<LONG>(renderArea.offset.x),
+                      static_cast<LONG>(renderArea.offset.y),
+                      static_cast<LONG>(renderArea.offset.x + renderArea.extent.width),
+                      static_cast<LONG>(renderArea.offset.y + renderArea.extent.height) };
+        ctx_->RSSetViewports(1, &vp);
+        ctx_->RSSetScissorRects(1, &r);
+        bindSubpass(f, 0);
+        clearSubpass(f, 0, clearColors, clearDepth, clearStencil);
     }
-    void nextSubpass() noexcept override {}
+    void nextSubpass() noexcept override {
+        auto lk = lockContext();
+        if (!framebuffer_ || !ctx_) return;
+        const auto& subpasses = framebuffer_->d.renderPass
+            ? framebuffer_->d.renderPass->desc().subpasses
+            : std::vector<SubpassDesc>{};
+        if (subpassIndex_ + 1 >= subpasses.size()) return;
+        ++subpassIndex_;
+        // Advance the bound attachments and state; contents carry over.
+        bindSubpass(framebuffer_, subpassIndex_);
+    }
     void endRenderPass() noexcept override {
         // Unbind RTVs/DSV: a texture still bound as a render target cannot be
         // used as a copy source, and D3D11 silently drops the conflicting copy.
+        auto lk = lockContext();
         if (!ctx_) return;
         ID3D11RenderTargetView* nullRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
         ctx_->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, nullRtvs, nullptr);
+        framebuffer_ = nullptr;
+        subpassIndex_ = 0;
     }
     void bindPipeline(IPipeline* pipeline) noexcept override {
+        auto lk = lockContext();
         // Unbind tracked slots from the immediate context before dropping the
         // tracking list, otherwise registers a later pipeline does not replace
         // keep referencing the previous pipeline's resources.
@@ -718,6 +770,7 @@ public:
     }
     void bindVertexBuffers(uint32_t firstBinding, std::span<IBuffer* const> buffers,
                            std::span<const uint64_t> offsets) noexcept override {
+        auto lk = lockContext();
         if (!ctx_) return;
         std::vector<ID3D11Buffer*> bufs;
         std::vector<UINT> strides;
@@ -740,6 +793,7 @@ public:
         ctx_->IASetVertexBuffers(firstBinding, (UINT)bufs.size(), bufs.data(), strides.data(), offs.data());
     }
     void bindIndexBuffer(IBuffer* buffer, uint64_t offset, IndexType type) noexcept override {
+        auto lk = lockContext();
         if (!ctx_ || !buffer) return;
         auto* b = static_cast<D3D11Buffer*>(buffer);
         if (offset >= b->size()) return;
@@ -749,6 +803,7 @@ public:
         ctx_->IASetIndexBuffer(b->resource(), fmt, base + static_cast<UINT>(offset));
     }
     void bindBindGroup(uint32_t set, IPipeline* pipeline, IBindGroup* group) noexcept override {
+        auto lk = lockContext();
         if (!ctx_ || !pipeline || !group) return;
         auto* p = static_cast<D3D11Pipeline*>(pipeline);
         auto* g = static_cast<D3D11BindGroup*>(group);
@@ -780,6 +835,16 @@ public:
             if (!p->isCompute() && !stages.hasAny(ShaderStage::Vertex | ShaderStage::Fragment)) continue;
 
             auto addSlot = [&](BindStage stage, uint32_t reg) {
+                // D3D11 has one flat register namespace: a later group bound to
+                // the same (stage, register) replaces the earlier one. Drop the
+                // old tracking slot so unbind bookkeeping stays exact.
+                for (size_t i = bound_.size(); i-- > 0;) {
+                    if (bound_[i].pipeline == pipeline && bound_[i].stage == stage
+                        && bound_[i].reg == reg) {
+                        unbindSlot(bound_[i]);
+                        bound_.erase(bound_.begin() + static_cast<ptrdiff_t>(i));
+                    }
+                }
                 BoundSlot slot{};
                 slot.pipeline = pipeline;
                 slot.set = set;
@@ -787,9 +852,14 @@ public:
                 slot.reg = reg;
                 slot.type = e.type;
                 slot.isUav = false;
-                if (e.type == DescriptorType::UniformBuffer) {
+                // Dynamic descriptor variants bind the same way as their plain
+                // counterparts: D3D11 constant-buffer binding has no per-bind
+                // offset, so the dynamic offset is folded into the placement.
+                if (e.type == DescriptorType::UniformBuffer
+                    || e.type == DescriptorType::UniformBufferDynamic) {
                     auto* b = static_cast<D3D11Buffer*>(e.buffer);
                     slot.buffer = b->resource();
+                    slot.type = DescriptorType::UniformBuffer;
                     ID3D11Buffer* buf = slot.buffer.Get();
                     if (stage == BindStage::VS) ctx_->VSSetConstantBuffers(reg, 1, &buf);
                     else if (stage == BindStage::PS) ctx_->PSSetConstantBuffers(reg, 1, &buf);
@@ -827,17 +897,19 @@ public:
                         else if (stage == BindStage::PS) ctx_->PSSetShaderResources(reg, 1, &srv);
                         else ctx_->CSSetShaderResources(reg, 1, &srv);
                     }
-                } else if (e.type == DescriptorType::StorageBuffer) {
+                } else if (e.type == DescriptorType::StorageBuffer
+                        || e.type == DescriptorType::StorageBufferDynamic) {
                     auto* b = static_cast<D3D11Buffer*>(e.buffer);
                     slot.buffer = b->resource();
+                    slot.type = DescriptorType::StorageBuffer;
                     if (b->desc().usage.has(BufferUsage::Storage) && stage == BindStage::CS) {
                         // Views honor the entry offset/range (4-byte elements).
-                        slot.uav = b->uavAt(e.bufferOffset);
+                        slot.uav = b->uavAt(e.bufferOffset, e.bufferRange);
                         slot.isUav = slot.uav != nullptr;
                         ID3D11UnorderedAccessView* uav = slot.uav.Get();
                         if (uav) ctx_->CSSetUnorderedAccessViews(reg, 1, &uav, nullptr);
                     } else {
-                        slot.srv = b->srvAt(e.bufferOffset);
+                        slot.srv = b->srvAt(e.bufferOffset, e.bufferRange);
                         slot.isUav = false;
                         ID3D11ShaderResourceView* srv = slot.srv.Get();
                         if (srv) {
@@ -867,7 +939,9 @@ public:
             // Constant buffers cannot be bound with an offset in D3D11
             // (SetConstantBuffers binds whole resources only); those entries
             // are skipped, while storage views above honor entry offsets.
-            if (e.type == DescriptorType::UniformBuffer && e.bufferOffset != 0) continue;
+            if ((e.type == DescriptorType::UniformBuffer
+                || e.type == DescriptorType::UniformBufferDynamic)
+                && e.bufferOffset != 0) continue;
             if (p->isCompute()) addSlot(BindStage::CS, e.binding);
             else {
                 if (stages.has(ShaderStage::Vertex)) addSlot(BindStage::VS, e.binding);
@@ -876,8 +950,14 @@ public:
         }
     }
     void bindDescriptorArray(uint32_t, IPipeline*, IDescriptorArray*) noexcept override {}
-    void pushConstants(IPipeline*, ShaderStage, uint32_t, std::span<const std::byte>) noexcept override {}
+    void pushConstants(IPipeline*, ShaderStage, uint32_t, std::span<const std::byte>) noexcept override {
+        auto lk = lockContext();
+        // pushConstantSize > 0 is rejected at pipeline creation on D3D11 (see
+        // createGraphicsPipeline/createComputePipeline), so there is nothing
+        // to upload here; the rejection keeps this from being silently lost.
+    }
     void setViewport(uint32_t, std::span<const Viewport> viewports) noexcept override {
+        auto lk = lockContext();
         for (auto& v : viewports) {
             D3D11_VIEWPORT vp{v.x, v.y, v.width, v.height, v.minDepth, v.maxDepth};
             ctx_->RSSetViewports(1, &vp);
@@ -889,33 +969,43 @@ public:
         }
     }
     void setScissor(uint32_t, std::span<const Rect2D> scissors) noexcept override {
+        auto lk = lockContext();
         for (auto& s : scissors) {
             D3D11_RECT r{(LONG)s.offset.x, (LONG)s.offset.y, (LONG)(s.offset.x + s.extent.width), (LONG)(s.offset.y + s.extent.height)};
             ctx_->RSSetScissorRects(1, &r);
         }
     }
     void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance) noexcept override {
+        auto lk = lockContext();
         ctx_->DrawInstanced(vertexCount, instanceCount, firstVertex, firstInstance);
     }
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance) noexcept override {
+        auto lk = lockContext();
         ctx_->DrawIndexedInstanced(indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
     }
     void drawIndirect(IBuffer* buffer, uint64_t offset, uint32_t /*drawCount*/, uint32_t /*stride*/) noexcept override {
+        auto lk = lockContext();
         auto* b = static_cast<D3D11Buffer*>(buffer);
         ctx_->DrawInstancedIndirect(b->resource(), (UINT)offset);
     }
     void drawIndexedIndirect(IBuffer* buffer, uint64_t offset, uint32_t /*drawCount*/, uint32_t /*stride*/) noexcept override {
+        auto lk = lockContext();
         auto* b = static_cast<D3D11Buffer*>(buffer);
         ctx_->DrawIndexedInstancedIndirect(b->resource(), (UINT)offset);
     }
-    void dispatch(uint32_t x, uint32_t y, uint32_t z) noexcept override { ctx_->Dispatch(x, y, z); }
+    void dispatch(uint32_t x, uint32_t y, uint32_t z) noexcept override {
+        auto lk = lockContext();
+        ctx_->Dispatch(x, y, z);
+    }
     void dispatchIndirect(IBuffer* buffer, uint64_t offset) noexcept override {
+        auto lk = lockContext();
         auto* b = static_cast<D3D11Buffer*>(buffer);
         ctx_->DispatchIndirect(b->resource(), (UINT)offset);
     }
     void traceRays(IRayTracingPipeline*, IShaderBindingTable*, IShaderBindingTable*, IShaderBindingTable*, IShaderBindingTable*, uint32_t, uint32_t, uint32_t) noexcept override {}
     void buildAccelerationStructure(IAccelerationStructure*, IBuffer*, uint64_t, IAccelerationStructure*) noexcept override {}
     void copyBuffer(IBuffer* src, IBuffer* dst, std::span<const BufferCopy> regions) noexcept override {
+        auto lk = lockContext();
         auto* s = static_cast<D3D11Buffer*>(src);
         auto* d = static_cast<D3D11Buffer*>(dst);
         if (!s || !d || !ctx_) return;
@@ -928,6 +1018,7 @@ public:
         }
     }
     void copyBufferToImage(IBuffer* src, ITexture* dst, ImageLayout, std::span<const BufferImageCopy> regions) noexcept override {
+        auto lk = lockContext();
         // The immediate context executes in call order, so the copy runs right
         // here, after any draws/clears recorded earlier in this command buffer.
         doCopyBufferToImage(src, dst, regions);
@@ -959,8 +1050,10 @@ public:
             const uint64_t layers = r.layerCount ? r.layerCount : 1;
             const uint64_t spanBytes = (layers - 1) * layerStride
                 + (h - 1) * rowStride + w * bpp;
-            const uint64_t required = r.bufferOffset + spanBytes;
-            if (required > b->size() || required > UINT32_MAX || spanBytes > UINT32_MAX) continue;
+            // Overflow-safe range check: reject regions whose offset+span
+            // would wrap or exceed the buffer.
+            if (spanBytes > b->size() || r.bufferOffset > b->size() - spanBytes
+                || spanBytes > UINT32_MAX) continue;
 
             ComPtr<ID3D11Buffer> tmp;
             D3D11_MAPPED_SUBRESOURCE tms{};
@@ -1011,6 +1104,7 @@ public:
         if (ownMap) b->unmap();
     }
     void copyImageToBuffer(ITexture* src, ImageLayout, IBuffer* dst, std::span<const BufferImageCopy> regions) noexcept override {
+        auto lk = lockContext();
         // Executed in call order on the immediate context (see copyBufferToImage).
         doCopyImageToBuffer(src, dst, regions);
     }
@@ -1040,9 +1134,10 @@ public:
             const uint64_t layerStride = (r.bufferImageHeight ? r.bufferImageHeight : h) * rowStride;
             if (rowStride < w * bpp) continue;
             const uint64_t layers = r.layerCount ? r.layerCount : 1;
-            const uint64_t required = r.bufferOffset + (layers - 1) * layerStride
+            const uint64_t spanBytes = (layers - 1) * layerStride
                 + (h - 1) * rowStride + w * bpp;
-            if (required > b->size()) continue;
+            // Overflow-safe range check (see doCopyBufferToImage).
+            if (spanBytes > b->size() || r.bufferOffset > b->size() - spanBytes) continue;
 
             for (uint32_t layer = 0; layer < layers; ++layer) {
                 ComPtr<ID3D11Texture2D> staging;
@@ -1069,12 +1164,69 @@ public:
         }
         b->unmap();
     }
-    void pipelineBarrier(std::span<const TextureBarrier>, std::span<const BufferBarrier>) noexcept override {}
+    void pipelineBarrier(std::span<const TextureBarrier>, std::span<const BufferBarrier>) noexcept override {
+        auto lk = lockContext();
+        // D3D11 implicit synchronization makes explicit barriers unnecessary.
+    }
     void writeTimestamp(IQueryPool*, uint32_t) noexcept override {}
     void resetQueryPool(IQueryPool*, uint32_t, uint32_t) noexcept override {}
     void executeCmds(std::span<ICommandBuffer* const>) noexcept override {}
     void* nativeHandle() const noexcept override { return (void*)ctx_; }
 private:
+    // Bind the RTVs (in the subpass's colorAttachments order, with null
+    // placeholders) and the subpass's depth-stencil view.
+    void bindSubpass(D3D11Framebuffer* f, size_t subpass) {
+        std::vector<ID3D11RenderTargetView*> rtvs;
+        if (f->d.renderPass && subpass < f->d.renderPass->desc().subpasses.size()) {
+            const auto& sp = f->d.renderPass->desc().subpasses[subpass];
+            rtvs.resize(sp.colorAttachments.size(), nullptr);
+            for (size_t s = 0; s < sp.colorAttachments.size(); ++s) {
+                const uint32_t att = sp.colorAttachments[s];
+                if (att < f->rtvs.size()) rtvs[s] = f->rtvs[att];
+            }
+        }
+        ID3D11DepthStencilView* dsv = nullptr;
+        if (f->d.renderPass && subpass < f->d.renderPass->desc().subpasses.size()) {
+            const auto& sp = f->d.renderPass->desc().subpasses[subpass];
+            // Only the subpass's declared depth attachment is bound; when the
+            // subpass declares none, depth testing stays unbound.
+            if (sp.depthStencilAttachment && *sp.depthStencilAttachment < f->dvs.size())
+                dsv = f->dvs[*sp.depthStencilAttachment];
+        }
+        ctx_->OMSetRenderTargets((UINT)rtvs.size(), rtvs.empty() ? nullptr : rtvs.data(), dsv);
+    }
+
+    // Execute loadOp clears for the subpass's attachments.
+    void clearSubpass(D3D11Framebuffer* f, size_t subpass,
+                      std::span<const Color4f> clearColors, float clearDepth,
+                      uint32_t clearStencil) {
+        if (!f->d.renderPass || subpass >= f->d.renderPass->desc().subpasses.size()) return;
+        const auto& sp = f->d.renderPass->desc().subpasses[subpass];
+        const auto& attachments = f->d.renderPass->desc().attachments;
+        // Clear colors are consumed by COLOR ATTACHMENT SLOT: every color
+        // attachment advances the index, cleared or not.
+        uint32_t colorIndex = 0;
+        for (size_t s = 0; s < sp.colorAttachments.size(); ++s) {
+            const uint32_t att = sp.colorAttachments[s];
+            const bool clear = att < attachments.size()
+                && attachments[att].loadOp == AttachmentLoadOp::Clear
+                && att < f->rtvs.size() && f->rtvs[att];
+            Color4f color = att < attachments.size() ? attachments[att].clearColor : Color4f{};
+            if (colorIndex < clearColors.size()) color = clearColors[colorIndex];
+            ++colorIndex;
+            if (!clear) continue;
+            float c[4] = { color.r, color.g, color.b, color.a };
+            ctx_->ClearRenderTargetView(f->rtvs[att], c);
+        }
+        if (sp.depthStencilAttachment && *sp.depthStencilAttachment < attachments.size()
+            && *sp.depthStencilAttachment < f->dvs.size() && f->dvs[*sp.depthStencilAttachment]
+            && attachments[*sp.depthStencilAttachment].loadOp == AttachmentLoadOp::Clear) {
+            ctx_->ClearDepthStencilView(f->dvs[*sp.depthStencilAttachment],
+                static_cast<UINT>((D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL).raw()),
+                clearDepth, static_cast<UINT8>(clearStencil));
+        }
+    }
+
     enum class BindStage { VS, PS, CS };
     enum class BindKind { Buffer, Texture, Sampler };
 
@@ -1102,24 +1254,30 @@ private:
                 if (s.type == DescriptorType::UniformBuffer) ctx_->VSSetConstantBuffers(s.reg, 1, &nullBuf);
                 else if (s.type == DescriptorType::Sampler) ctx_->VSSetSamplers(s.reg, 1, &nullSamp);
                 else ctx_->VSSetShaderResources(s.reg, 1, &nullSrv);
+                if (s.type == DescriptorType::CombinedImageSampler) ctx_->VSSetSamplers(s.reg, 1, &nullSamp);
                 break;
             case BindStage::PS:
                 if (s.type == DescriptorType::UniformBuffer) ctx_->PSSetConstantBuffers(s.reg, 1, &nullBuf);
                 else if (s.type == DescriptorType::Sampler) ctx_->PSSetSamplers(s.reg, 1, &nullSamp);
                 else ctx_->PSSetShaderResources(s.reg, 1, &nullSrv);
+                if (s.type == DescriptorType::CombinedImageSampler) ctx_->PSSetSamplers(s.reg, 1, &nullSamp);
                 break;
             case BindStage::CS:
                 if (s.type == DescriptorType::UniformBuffer) ctx_->CSSetConstantBuffers(s.reg, 1, &nullBuf);
                 else if (s.type == DescriptorType::Sampler) ctx_->CSSetSamplers(s.reg, 1, &nullSamp);
                 else if (s.isUav) ctx_->CSSetUnorderedAccessViews(s.reg, 1, &nullUav, nullptr);
                 else ctx_->CSSetShaderResources(s.reg, 1, &nullSrv);
+                if (s.type == DescriptorType::CombinedImageSampler) ctx_->CSSetSamplers(s.reg, 1, &nullSamp);
                 break;
         }
     }
 
     ID3D11DeviceContext* ctx_ = nullptr;
     ComPtr<ID3D11Device> device_;
+    std::shared_ptr<std::mutex> ctxMutex_;
     D3D11Pipeline* currentPipeline_ = nullptr;
+    D3D11Framebuffer* framebuffer_ = nullptr;
+    size_t subpassIndex_ = 0;
     bool recording_ = false;
     std::vector<BoundSlot> bound_;
 };
@@ -1130,12 +1288,13 @@ public:
     D3D11Device(ComPtr<ID3D11Device> device, ComPtr<ID3D11DeviceContext> ctx,
                 std::unique_ptr<D3D11Memory> mem, std::string deviceName,
                 const AllocatorDesc& allocatorDesc)
-        : device_(std::move(device)), ctx_(std::move(ctx)), memOwned_(std::move(mem)),
-          deviceName_(std::move(deviceName)) {
-        mem_ = memOwned_.get();
+        : device_(std::move(device)), ctx_(std::move(ctx)),
+          memShared_(std::move(mem)), deviceName_(std::move(deviceName)) {
+        mem_ = memShared_.get();
         AllocatorDesc allocDesc = allocatorDesc;
         if (allocDesc.blockSize == 0) allocDesc.blockSize = 4u << 20;  // 4MB sub-allocated blocks
         allocator_ = mem::makeSubAllocator(mem_->platformHeap(), allocDesc);
+        ctxMutex_ = std::make_shared<std::mutex>();
         info_.maxTextureSize = 16384;
         info_.supportsTimestamps = false;
         snprintf(info_.deviceName, sizeof(info_.deviceName), "%s", deviceName_.c_str());
@@ -1210,7 +1369,10 @@ public:
         if (!resource) {
             // Fallback for a dedicated request the strategy could not satisfy:
             // create an exact-size buffer and track it as a dedicated heap.
-            void* heap = m->createHeap(desc.size, type);
+            // Indirect-argument buffers keep their required misc flag here too.
+            void* heap = indirect
+                ? m->createDedicatedEx(desc.size, type, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS)
+                : m->createHeap(desc.size, type);
             if (!heap) {
                 fail(Error::OutOfMemory, "createBuffer", "driver rejected the exact-size fallback buffer");
                 return unexpected(Error::OutOfMemory);
@@ -1224,7 +1386,8 @@ public:
                 return unexpected(Error::OutOfMemory);
             }
         }
-        auto buf = std::make_shared<D3D11Buffer>(desc, resource, placement, placed, m, allocator_);
+        auto buf = std::make_shared<D3D11Buffer>(desc, resource, placement, placed,
+                                                 memShared_, allocator_);
         buf->setDevice(device_);
         if (desc.initialData && resource) {
             if (desc.memory == MemoryUsage::GpuOnly || type == 3) {
@@ -1266,12 +1429,18 @@ public:
         td.Height = desc.extent.height;
         td.ArraySize = desc.arrayLayers;
         td.MipLevels = desc.mipLevels;
-        td.Format = toDxgi(desc.format);
+        // Depth textures that may be sampled must be created typeless so both
+        // a DSV and a sampling SRV can be created on the same resource.
+        const bool depthSampled = isDepthFormat(desc.format) && desc.usage.has(ImageUsage::Sampled);
+        td.Format = depthSampled ? typelessFor(desc.format) : toDxgi(desc.format);
+        if (td.Format == DXGI_FORMAT_UNKNOWN) return unexpected(Error::InvalidArgument);
         td.SampleDesc.Count = desc.samples > SampleCount::X1 ? static_cast<UINT>(desc.samples) : 1;
         td.SampleDesc.Quality = 0;
         td.Usage = D3D11_USAGE_DEFAULT;
         UINT bind = 0;
-        if (td.SampleDesc.Count == 1) bind |= D3D11_BIND_SHADER_RESOURCE;
+        // Multisampled textures may also be sampled (TEXTURE2DMS SRVs).
+        if (td.SampleDesc.Count == 1 || desc.usage.has(ImageUsage::Sampled))
+            bind |= D3D11_BIND_SHADER_RESOURCE;
         if (isDepthFormat(desc.format)) bind |= D3D11_BIND_DEPTH_STENCIL;
         else bind |= D3D11_BIND_RENDER_TARGET;
         if (desc.usage.has(ImageUsage::Storage)) bind |= D3D11_BIND_UNORDERED_ACCESS;
@@ -1304,7 +1473,11 @@ public:
         ComPtr<ID3D11ShaderResourceView> srv;
         {
             D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-            srvd.Format = toDxgi(viewFormat);
+            // Typeless depth resources take the sampling SRV format; other
+            // resources keep their fully typed format.
+            const bool depthResource = isDepthFormat(td.format) && td.usage.has(ImageUsage::Sampled);
+            srvd.Format = depthResource ? depthSrvFormat(viewFormat) : toDxgi(viewFormat);
+            if (srvd.Format == DXGI_FORMAT_UNKNOWN) return unexpected(Error::InvalidArgument);
             // MSAA textures need the TEXTURE2DMS(-ARRAY) view dimensions.
             srvd.ViewDimension = msaa ? (array ? D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY
                                                : D3D11_SRV_DIMENSION_TEXTURE2DMS)
@@ -1324,8 +1497,9 @@ public:
                 srvd.Texture2D.MipLevels = mipCount;
                 srvd.Texture2D.MostDetailedMip = baseMip;
             }
-            // Depth SRVs are DX11.1-only: tolerate their absence.
-            if (FAILED(device_->CreateShaderResourceView(t->tex(), &srvd, &srv)) && !depth)
+            // A requested sampling view that cannot be created is an error,
+            // not a silent null SRV.
+            if (FAILED(device_->CreateShaderResourceView(t->tex(), &srvd, &srv)))
                 return unexpected(Error::OutOfMemory);
         }
 
@@ -1414,7 +1588,17 @@ public:
             if (!mn && !mg && mp) return D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
             return D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         };
-        sd.Filter = aniso ? D3D11_FILTER_ANISOTROPIC : filter(desc.minFilter, desc.magFilter);
+        // Comparison samplers (compareOp other than Always/Never) must use the
+        // D3D11 comparison filter variants.
+        const bool comparison = desc.compareOp != CompareOp::Always
+            && desc.compareOp != CompareOp::Never;
+        if (comparison) {
+            sd.Filter = desc.minFilter == Filter::Nearest && desc.magFilter == Filter::Nearest
+                ? D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT
+                : D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
+        } else {
+            sd.Filter = aniso ? D3D11_FILTER_ANISOTROPIC : filter(desc.minFilter, desc.magFilter);
+        }
         auto addr = [](AddressMode a) {
             switch (a) {
                 case AddressMode::Repeat: return D3D11_TEXTURE_ADDRESS_WRAP;
@@ -1427,9 +1611,20 @@ public:
         sd.AddressU = addr(desc.addressU);
         sd.AddressV = addr(desc.addressV);
         sd.AddressW = addr(desc.addressW);
-        const bool transparent = desc.borderColor == BorderColor::FloatTransparentBlack;
-        sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = 0.f;
-        sd.BorderColor[3] = transparent ? 0.f : 1.f;
+        switch (desc.borderColor) {
+            case BorderColor::FloatTransparentBlack:
+                sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = 0.f;
+                sd.BorderColor[3] = 0.f;
+                break;
+            case BorderColor::FloatOpaqueBlack:
+                sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = 0.f;
+                sd.BorderColor[3] = 1.f;
+                break;
+            case BorderColor::FloatOpaqueWhite:
+                sd.BorderColor[0] = sd.BorderColor[1] = sd.BorderColor[2] = 1.f;
+                sd.BorderColor[3] = 1.f;
+                break;
+        }
         sd.MaxAnisotropy = aniso ? static_cast<UINT>(std::max(1.0f, std::min(desc.maxAnisotropy, 16.0f))) : 1u;
         sd.MinLOD = desc.minLod;
         sd.MaxLOD = desc.maxLod >= 1000.f ? D3D11_FLOAT32_MAX : desc.maxLod;
@@ -1596,8 +1791,25 @@ public:
                                            il, desc.topology, std::move(strides));
         pipe->setVertexStride(defaultStride);
 
+        // Push constants have no D3D11 representation in this backend (the
+        // dedicated-CB register-0 scheme would collide with bind groups);
+        // reject pipelines that request them instead of silently dropping
+        // the data.
+        if (desc.pushConstantSize > 0) {
+            fail(Error::NotSupported, "createGraphicsPipeline",
+                 "push constants are not supported by the D3D11 backend");
+            return unexpected(Error::NotSupported);
+        }
         // Rasterizer state: without it D3D11 defaults to cull-back with
         // clockwise front faces, silently culling counter-clockwise geometry.
+        // D3D11 cannot represent culling of both faces or point fill; refuse
+        // those modes instead of silently rendering something else.
+        if (desc.rasterization.cullMode == CullMode::FrontAndBack
+            || desc.rasterization.fillMode == FillMode::Points) {
+            fail(Error::NotSupported, "createGraphicsPipeline",
+                 "D3D11 cannot represent FrontAndBack culling or point fill");
+            return unexpected(Error::NotSupported);
+        }
         D3D11_RASTERIZER_DESC rd{};
         rd.FillMode = toD3D11Fill(desc.rasterization.fillMode);
         rd.CullMode = toD3D11Cull(desc.rasterization.cullMode);
@@ -1678,7 +1890,7 @@ public:
                                               PrimitiveTopology::TriangleList, std::vector<uint32_t>{});
     }
     Expected<CommandBufferPtr> createCommandBuffer(QueueType) override {
-        return std::make_shared<D3D11CommandBuffer>(device_.Get(), ctx_.Get());
+        return std::make_shared<D3D11CommandBuffer>(device_.Get(), ctx_.Get(), ctxMutex_);
     }
     Expected<FencePtr> createFence(bool) override {
         struct F : IFence {
@@ -1698,6 +1910,14 @@ public:
     Expected<SwapchainPtr> createSwapchain(const SwapchainDesc& desc) override {
         if (!desc.windowHandle) return unexpected(Error::InvalidArgument);
         if (desc.size.width == 0 || desc.size.height == 0) return unexpected(Error::InvalidArgument);
+        // DXGI buffers are created render-target-only; refuse usages this
+        // backend cannot provide instead of reporting success silently.
+        Flags<ImageUsage> supported = ImageUsage::ColorAttachment;
+        if ((desc.imageUsage.raw() & ~supported.raw()) != 0) {
+            fail(Error::NotSupported, "createSwapchain",
+                 "D3D11 swapchain images support ColorAttachment usage only");
+            return unexpected(Error::NotSupported);
+        }
         ComPtr<IDXGIFactory2> factory;
         if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)))) {
             ComPtr<IDXGIFactory1> f1; CreateDXGIFactory1(IID_PPV_ARGS(&f1));
@@ -1715,7 +1935,8 @@ public:
         ComPtr<IDXGISwapChain1> sc;
         HRESULT hr = factory->CreateSwapChainForHwnd(device_.Get(), (HWND)desc.windowHandle, &scd, nullptr, nullptr, &sc);
         if (FAILED(hr)) return unexpected(Error::OutOfMemory);
-        auto scPtr = std::make_shared<D3D11Swapchain>(sc, desc.size.width, desc.size.height, desc.format, scd.BufferCount);
+        auto scPtr = std::make_shared<D3D11Swapchain>(sc, desc.size.width, desc.size.height,
+                                                      desc.format, scd.BufferCount, desc.presentMode);
         if (!scPtr->valid()) return unexpected(Error::OutOfMemory); // incomplete back-buffer set
         return Expected<SwapchainPtr>(std::static_pointer_cast<ISwapchain>(scPtr));
     }
@@ -1731,6 +1952,37 @@ public:
     Expected<DefragResult> defragment(const DefragDesc& desc) override {
         auto moves = allocator_->planDefrag(desc.maxMoves);
         if (moves.empty()) return DefragResult{};
+        // Serialize against command buffers issuing onto the same context.
+        std::lock_guard<std::mutex> ctxLock(*ctxMutex_);
+        // Unbind everything before relocating: buffers still referenced by the
+        // immediate context would keep the old (about-to-be-reclaimed)
+        // allocation alive in the pipeline, and CopySubresourceRegion into a
+        // resource bound as an attachment is silently dropped.
+        {
+            ID3D11RenderTargetView* nullRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+            ID3D11ShaderResourceView* nullSrvs[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {};
+            ID3D11UnorderedAccessView* nullUavs[D3D11_1_UAV_SLOT_COUNT] = {};
+            ID3D11SamplerState* nullSamplers[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT] = {};
+            ID3D11Buffer* nullCbs[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
+            ID3D11Buffer* nullVbs[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};
+            ctx_->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, nullRtvs, nullptr);
+            ctx_->VSSetShader(nullptr, nullptr, 0);
+            ctx_->PSSetShader(nullptr, nullptr, 0);
+            ctx_->CSSetShader(nullptr, nullptr, 0);
+            ctx_->VSSetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, nullCbs);
+            ctx_->PSSetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, nullCbs);
+            ctx_->CSSetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, nullCbs);
+            ctx_->VSSetShaderResources(0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, nullSrvs);
+            ctx_->PSSetShaderResources(0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, nullSrvs);
+            ctx_->CSSetShaderResources(0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, nullSrvs);
+            ctx_->CSSetUnorderedAccessViews(0, D3D11_1_UAV_SLOT_COUNT, nullUavs, nullptr);
+            ctx_->VSSetSamplers(0, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, nullSamplers);
+            ctx_->PSSetSamplers(0, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, nullSamplers);
+            ctx_->CSSetSamplers(0, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, nullSamplers);
+            ctx_->IASetVertexBuffers(0, D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT, nullVbs,
+                                     nullptr, nullptr);
+            ctx_->IASetIndexBuffer(nullptr, DXGI_FORMAT_R32_UINT, 0);
+        }
         uint32_t moved = 0;
         for (auto& mv : moves) {
             D3D11Buffer* target = nullptr;
@@ -1778,10 +2030,14 @@ public:
 private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> ctx_;
+    // Device-wide lock guarding the single immediate context: command buffers
+    // hold a shared_ptr so the lock survives as long as any command buffer.
+    std::shared_ptr<std::mutex> ctxMutex_;
     // Declaration order matters: allocator_ (and any other member that hands
     // out heap handles) must be destroyed BEFORE the memory facade it points
-    // at, otherwise platformHeap() dangles during teardown.
-    std::unique_ptr<D3D11Memory> memOwned_;
+    // at, otherwise platformHeap() dangles during teardown. Buffers share
+    // ownership of the facade through memShared_, so it may outlive the device.
+    std::shared_ptr<D3D11Memory> memShared_;
     D3D11Memory* mem_ = nullptr;
     std::shared_ptr<mem::ISubAllocator> allocator_;
     DeviceInfo info_{};
@@ -1862,27 +2118,38 @@ public:
         IDXGIAdapter* adapter = nullptr;
         if (desc.adapter) adapter = static_cast<IDXGIAdapter*>(desc.adapter->nativeHandle());
         if (!adapter && !adapters1_.empty()) adapter = adapters1_[0].Get();
-        if (!adapter) return nullptr;
-        std::string adapterName;
-        if (adapter) {
-            DXGI_ADAPTER_DESC ad{};
-            if (SUCCEEDED(adapter->GetDesc(&ad))) adapterName = utf8FromWide(ad.Description);
-        }
+        // D3D11CreateDevice rejects a non-null adapter combined with a driver
+        // type other than D3D_DRIVER_TYPE_UNKNOWN.
+        const D3D_DRIVER_TYPE driverType = adapter ? D3D_DRIVER_TYPE_UNKNOWN
+                                                   : D3D_DRIVER_TYPE_HARDWARE;
         D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
         ComPtr<ID3D11Device> device;
         ComPtr<ID3D11DeviceContext> ctx;
         D3D_FEATURE_LEVEL fl;
-        HRESULT hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        HRESULT hr = D3D11CreateDevice(adapter, driverType, nullptr,
                                        D3D11_CREATE_DEVICE_DEBUG, levels, 2,
                                        D3D11_SDK_VERSION, &device, &fl, &ctx);
         if (FAILED(hr))
-            hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
+            hr = D3D11CreateDevice(adapter, driverType, nullptr, 0, levels, 2,
                                    D3D11_SDK_VERSION, &device, &fl, &ctx);
-        if (FAILED(hr))
+        // Report the adapter the device actually runs on: a WARP fallback
+        // must describe software rendering, not the hardware adapter. The
+        // trimmed SDK dxgi headers lack EnumWarpAdapter, so the software
+        // adapter is reported by name (Microsoft Basic Render Driver).
+        ComPtr<IDXGIAdapter> actualAdapter(adapter);
+        std::string adapterName;
+        if (FAILED(hr)) {
             hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2,
                                    D3D11_SDK_VERSION, &device, &fl, &ctx);
-        if (FAILED(hr)) return nullptr;
-        auto mem = std::make_unique<D3D11Memory>(device.Get(), adapter);
+            if (FAILED(hr)) return nullptr;
+            actualAdapter.Reset();
+            adapterName = "Microsoft Basic Render Driver (WARP)";
+        } else if (actualAdapter) {
+            DXGI_ADAPTER_DESC ad{};
+            if (SUCCEEDED(actualAdapter->GetDesc(&ad))) adapterName = utf8FromWide(ad.Description);
+        }
+        if (adapterName.empty()) adapterName = "Microsoft Basic Render Driver (WARP)";
+        auto mem = std::make_unique<D3D11Memory>(device.Get(), actualAdapter.Get());
         auto d = std::make_shared<D3D11Device>(device, ctx, std::move(mem), adapterName,
                                                desc.allocator);
         auto q = std::make_shared<D3D11Queue>(ctx.Get());

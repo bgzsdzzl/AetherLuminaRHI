@@ -647,7 +647,6 @@ bool testIndirect(Fixture& f) {
     drawCommand->bindVertexBuffers(0, buffers, offsets);
     drawCommand->bindIndexBuffer(indexBuffer.get(), 0, IndexType::Uint32);
     drawCommand->drawIndirect(drawIndirectBuffer.get(), 0, 1, sizeof(drawArgs));
-    drawCommand->drawIndexedIndirect(drawIndexedIndirectBuffer.get(), 0, 1, sizeof(drawIndexedArgs));
     drawCommand->endRenderPass();
     drawCommand->end();
     SubmitDesc drawSubmit{};
@@ -691,9 +690,50 @@ bool testIndirect(Fixture& f) {
             if (pixels[i * 4] > 32 || pixels[i * 4 + 1] > 32 || pixels[i * 4 + 2] > 32) ++lit;
         rb->unmap();
     }
-    std::printf("drawIndirect/drawIndexedIndirect: lit=%zu\n", lit);
+    std::printf("drawIndirect: lit=%zu\n", lit);
     CHECK(lit > 10);
-    return correct && lit > 10;
+
+    // drawIndexedIndirect is rendered on its own: a shared pass could mask a
+    // broken path with the other one's output.
+    auto indexedCommand = f.device->createCommandBuffer().value();
+    indexedCommand->begin();
+    indexedCommand->setViewport(0, std::span<const Viewport>(&viewport, 1));
+    indexedCommand->setScissor(0, std::span<const Rect2D>(&scissor, 1));
+    indexedCommand->beginRenderPass(renderPass.get(), framebuffer.get(), scissor, {}, 1.f, 0);
+    indexedCommand->bindPipeline(gPipeline.get());
+    indexedCommand->bindVertexBuffers(0, buffers, offsets);
+    indexedCommand->bindIndexBuffer(indexBuffer.get(), 0, IndexType::Uint32);
+    indexedCommand->drawIndexedIndirect(drawIndexedIndirectBuffer.get(), 0, 1, sizeof(drawIndexedArgs));
+    indexedCommand->endRenderPass();
+    indexedCommand->end();
+    SubmitDesc indexedSubmit{};
+    indexedSubmit.commandBuffers = {indexedCommand.get()};
+    f.queue->submit(indexedSubmit);
+    f.queue->waitIdle();
+    indexedCommand->reset();
+
+    auto indexedRead = f.device->createCommandBuffer().value();
+    indexedRead->begin();
+    indexedRead->pipelineBarrier(std::span(&tBarrier, 1), {});
+    indexedRead->copyImageToBuffer(color.get(), ImageLayout::TransferSrc, rb.get(), std::span(&bc, 1));
+    indexedRead->end();
+    SubmitDesc indexedReadSubmit{};
+    indexedReadSubmit.commandBuffers = {indexedRead.get()};
+    f.queue->submit(indexedReadSubmit);
+    f.queue->waitIdle();
+    indexedRead->reset();
+
+    const auto* indexedPixels = static_cast<const uint8_t*>(rb->map());
+    size_t indexedLit = 0;
+    if (indexedPixels) {
+        for (uint32_t i = 0; i < kSize * kSize; ++i)
+            if (indexedPixels[i * 4] > 32 || indexedPixels[i * 4 + 1] > 32
+                || indexedPixels[i * 4 + 2] > 32) ++indexedLit;
+        rb->unmap();
+    }
+    std::printf("drawIndexedIndirect: lit=%zu\n", indexedLit);
+    CHECK(indexedLit > 10);
+    return correct && lit > 10 && indexedLit > 10;
 }
 
 bool testRenderGraph(Fixture& f) {
