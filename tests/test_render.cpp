@@ -49,6 +49,17 @@ float4 PSMain(PSInput input) : SV_Target
 }
 )";
 
+static const char* kD3D11ComputeCs =
+R"(RWStructuredBuffer<float> InputBuffer  : register(u0);
+RWStructuredBuffer<float> OutputBuffer : register(u1);
+
+[numthreads(64, 1, 1)]
+void CSMain(uint3 threadId : SV_DispatchThreadID)
+{
+    OutputBuffer[threadId.x] = InputBuffer[threadId.x] * 2.0;
+}
+)";
+
 struct Fixture {
     InstancePtr instance;
     DevicePtr device;
@@ -90,8 +101,8 @@ struct Fixture {
             vertexShaderSize = 0;
             fragmentShader = nullptr;
             fragmentShaderSize = 0;
-            computeShader = nullptr;
-            computeShaderSize = 0;
+            computeShader = kD3D11ComputeCs;
+            computeShaderSize = std::strlen(kD3D11ComputeCs);
         } else {
             vertexShader = rhi_test_d3d12::triangleVsDxil;
             vertexShaderSize = rhi_test_d3d12::triangleVsDxilSize;
@@ -131,11 +142,12 @@ struct Fixture {
     }
 };
 
-// D3D11 is a prototype backend without readback support; strict mode only
-// enforces skips on production backends.
+// Strict mode applies to every backend: a readback that cannot map is a
+// failure, not a tolerated skip (D3D11 supports full readback now).
 static void strictSkipBackend(Backend backend, const char* what,
                               const char* file, int line) {
-    if (backend != Backend::D3D11) rhi_test::checkNotSkipped(what, file, line);
+    (void)backend;
+    rhi_test::checkNotSkipped(what, file, line);
 }
 #define STRICT_SKIP_BACKEND(backend, what) ::strictSkipBackend((backend), (what), __FILE__, __LINE__)
 
@@ -331,9 +343,16 @@ bool testCompute(Fixture& f) {
     CHECK(group != nullptr);
 
     ShaderDesc csDesc{};
-    csDesc.code = f.computeShader;
-    csDesc.codeSize = f.computeShaderSize;
     csDesc.stage = ShaderStage::Compute;
+    if (f.backend == Backend::D3D11) {
+        csDesc.source = static_cast<const char*>(f.computeShader);
+        csDesc.sourceSize = f.computeShaderSize;
+        csDesc.language = ShaderLanguage::HLSL;
+        csDesc.entryPoint = "CSMain";
+    } else {
+        csDesc.code = f.computeShader;
+        csDesc.codeSize = f.computeShaderSize;
+    }
     auto cs = f.device->createShader(csDesc).valueOr(nullptr);
     CHECK(cs != nullptr);
     ComputePipelineDesc computeDesc{};
@@ -437,8 +456,18 @@ bool testIndirect(Fixture& f) {
                           {1, ShaderStage::Compute, DescriptorType::StorageBuffer, 1}};
     auto layout = f.device->createBindGroupLayout(layoutDesc).valueOr(nullptr);
     CHECK(layout != nullptr);
-    auto shader = f.device->createShader({f.computeShader, f.computeShaderSize,
-                                          ShaderStage::Compute, "main"}).valueOr(nullptr);
+    ShaderDesc csDesc{};
+    csDesc.stage = ShaderStage::Compute;
+    if (f.backend == Backend::D3D11) {
+        csDesc.source = static_cast<const char*>(f.computeShader);
+        csDesc.sourceSize = f.computeShaderSize;
+        csDesc.language = ShaderLanguage::HLSL;
+        csDesc.entryPoint = "CSMain";
+    } else {
+        csDesc.code = f.computeShader;
+        csDesc.codeSize = f.computeShaderSize;
+    }
+    auto shader = f.device->createShader(csDesc).valueOr(nullptr);
     CHECK(shader != nullptr);
     ComputePipelineDesc computeDesc{};
     computeDesc.shader = shader.get();
@@ -551,10 +580,30 @@ bool testIndirect(Fixture& f) {
     framebuffer = f.device->createFramebuffer(fbDesc).valueOr(nullptr);
     CHECK(framebuffer != nullptr);
 
-    auto vs = f.device->createShader({f.vertexShader, f.vertexShaderSize,
-                                      ShaderStage::Vertex, "main"}).valueOr(nullptr);
-    auto fs = f.device->createShader({f.fragmentShader, f.fragmentShaderSize,
-                                      ShaderStage::Fragment, "main"}).valueOr(nullptr);
+    ShaderDesc vsDesc{};
+    vsDesc.stage = ShaderStage::Vertex;
+    if (f.backend == Backend::D3D11) {
+        vsDesc.source = kD3D11TriangleVs;
+        vsDesc.sourceSize = std::strlen(kD3D11TriangleVs);
+        vsDesc.language = ShaderLanguage::HLSL;
+        vsDesc.entryPoint = "VSMain";
+    } else {
+        vsDesc.code = f.vertexShader;
+        vsDesc.codeSize = f.vertexShaderSize;
+    }
+    auto vs = f.device->createShader(vsDesc).valueOr(nullptr);
+    ShaderDesc fsDesc{};
+    fsDesc.stage = ShaderStage::Fragment;
+    if (f.backend == Backend::D3D11) {
+        fsDesc.source = kD3D11TriangleVs;
+        fsDesc.sourceSize = std::strlen(kD3D11TriangleVs);
+        fsDesc.language = ShaderLanguage::HLSL;
+        fsDesc.entryPoint = "PSMain";
+    } else {
+        fsDesc.code = f.fragmentShader;
+        fsDesc.codeSize = f.fragmentShaderSize;
+    }
+    auto fs = f.device->createShader(fsDesc).valueOr(nullptr);
     GraphicsPipelineDesc gpDesc{};
     gpDesc.shaders = {{vs.get(), ShaderStage::Vertex, "main"}, {fs.get(), ShaderStage::Fragment, "main"}};
     gpDesc.vertexBuffers = {{0, sizeof(Vertex), VertexInputRate::Vertex}};
@@ -599,7 +648,6 @@ bool testIndirect(Fixture& f) {
     drawCommand->bindVertexBuffers(0, buffers, offsets);
     drawCommand->bindIndexBuffer(indexBuffer.get(), 0, IndexType::Uint32);
     drawCommand->drawIndirect(drawIndirectBuffer.get(), 0, 1, sizeof(drawArgs));
-    drawCommand->drawIndexedIndirect(drawIndexedIndirectBuffer.get(), 0, 1, sizeof(drawIndexedArgs));
     drawCommand->endRenderPass();
     drawCommand->end();
     SubmitDesc drawSubmit{};
@@ -643,9 +691,50 @@ bool testIndirect(Fixture& f) {
             if (pixels[i * 4] > 32 || pixels[i * 4 + 1] > 32 || pixels[i * 4 + 2] > 32) ++lit;
         rb->unmap();
     }
-    std::printf("drawIndirect/drawIndexedIndirect: lit=%zu\n", lit);
+    std::printf("drawIndirect: lit=%zu\n", lit);
     CHECK(lit > 10);
-    return correct && lit > 10;
+
+    // drawIndexedIndirect is rendered on its own: a shared pass could mask a
+    // broken path with the other one's output.
+    auto indexedCommand = f.device->createCommandBuffer().value();
+    indexedCommand->begin();
+    indexedCommand->setViewport(0, std::span<const Viewport>(&viewport, 1));
+    indexedCommand->setScissor(0, std::span<const Rect2D>(&scissor, 1));
+    indexedCommand->beginRenderPass(renderPass.get(), framebuffer.get(), scissor, {}, 1.f, 0);
+    indexedCommand->bindPipeline(gPipeline.get());
+    indexedCommand->bindVertexBuffers(0, buffers, offsets);
+    indexedCommand->bindIndexBuffer(indexBuffer.get(), 0, IndexType::Uint32);
+    indexedCommand->drawIndexedIndirect(drawIndexedIndirectBuffer.get(), 0, 1, sizeof(drawIndexedArgs));
+    indexedCommand->endRenderPass();
+    indexedCommand->end();
+    SubmitDesc indexedSubmit{};
+    indexedSubmit.commandBuffers = {indexedCommand.get()};
+    f.queue->submit(indexedSubmit);
+    f.queue->waitIdle();
+    indexedCommand->reset();
+
+    auto indexedRead = f.device->createCommandBuffer().value();
+    indexedRead->begin();
+    indexedRead->pipelineBarrier(std::span(&tBarrier, 1), {});
+    indexedRead->copyImageToBuffer(color.get(), ImageLayout::TransferSrc, rb.get(), std::span(&bc, 1));
+    indexedRead->end();
+    SubmitDesc indexedReadSubmit{};
+    indexedReadSubmit.commandBuffers = {indexedRead.get()};
+    f.queue->submit(indexedReadSubmit);
+    f.queue->waitIdle();
+    indexedRead->reset();
+
+    const auto* indexedPixels = static_cast<const uint8_t*>(rb->map());
+    size_t indexedLit = 0;
+    if (indexedPixels) {
+        for (uint32_t i = 0; i < kSize * kSize; ++i)
+            if (indexedPixels[i * 4] > 32 || indexedPixels[i * 4 + 1] > 32
+                || indexedPixels[i * 4 + 2] > 32) ++indexedLit;
+        rb->unmap();
+    }
+    std::printf("drawIndexedIndirect: lit=%zu\n", indexedLit);
+    CHECK(indexedLit > 10);
+    return correct && lit > 10 && indexedLit > 10;
 }
 
 bool testRenderGraph(Fixture& f) {
@@ -684,8 +773,30 @@ bool testRenderGraph(Fixture& f) {
     auto vertexBuffer = f.device->createBuffer(vbDesc).valueOr(nullptr);
     CHECK(vertexBuffer != nullptr);
 
-    auto vs = f.device->createShader({f.vertexShader, f.vertexShaderSize, ShaderStage::Vertex, "main"}).valueOr(nullptr);
-    auto fs = f.device->createShader({f.fragmentShader, f.fragmentShaderSize, ShaderStage::Fragment, "main"}).valueOr(nullptr);
+    ShaderDesc vsDesc{};
+    vsDesc.stage = ShaderStage::Vertex;
+    if (f.backend == Backend::D3D11) {
+        vsDesc.source = kD3D11TriangleVs;
+        vsDesc.sourceSize = std::strlen(kD3D11TriangleVs);
+        vsDesc.language = ShaderLanguage::HLSL;
+        vsDesc.entryPoint = "VSMain";
+    } else {
+        vsDesc.code = f.vertexShader;
+        vsDesc.codeSize = f.vertexShaderSize;
+    }
+    auto vs = f.device->createShader(vsDesc).valueOr(nullptr);
+    ShaderDesc fsDesc{};
+    fsDesc.stage = ShaderStage::Fragment;
+    if (f.backend == Backend::D3D11) {
+        fsDesc.source = kD3D11TriangleVs;
+        fsDesc.sourceSize = std::strlen(kD3D11TriangleVs);
+        fsDesc.language = ShaderLanguage::HLSL;
+        fsDesc.entryPoint = "PSMain";
+    } else {
+        fsDesc.code = f.fragmentShader;
+        fsDesc.codeSize = f.fragmentShaderSize;
+    }
+    auto fs = f.device->createShader(fsDesc).valueOr(nullptr);
     GraphicsPipelineDesc pipelineDesc{};
     pipelineDesc.shaders = {{vs.get(), ShaderStage::Vertex, "main"}, {fs.get(), ShaderStage::Fragment, "main"}};
     pipelineDesc.vertexBuffers = {{0, sizeof(Vertex), VertexInputRate::Vertex}};
@@ -1107,8 +1218,18 @@ void testHotShader() {
 }
 
 void testReflection(Fixture& f) {
-    auto vertexShader = f.device->createShader({f.vertexShader, f.vertexShaderSize,
-                                                ShaderStage::Vertex, "main"}).valueOr(nullptr);
+    ShaderDesc vsDesc{};
+    vsDesc.stage = ShaderStage::Vertex;
+    if (f.backend == Backend::D3D11) {
+        vsDesc.source = kD3D11TriangleVs;
+        vsDesc.sourceSize = std::strlen(kD3D11TriangleVs);
+        vsDesc.language = ShaderLanguage::HLSL;
+        vsDesc.entryPoint = "VSMain";
+    } else {
+        vsDesc.code = f.vertexShader;
+        vsDesc.codeSize = f.vertexShaderSize;
+    }
+    auto vertexShader = f.device->createShader(vsDesc).valueOr(nullptr);
     CHECK(vertexShader != nullptr);
     auto vertexReflection = reflectShader(vertexShader.get());
     CHECK(static_cast<bool>(vertexReflection));
@@ -1122,8 +1243,18 @@ void testReflection(Fixture& f) {
         CHECK(inputs.size() > 1 && inputs[1].format == Format::RGB32Float);
     }
 
-    auto computeShader = f.device->createShader({f.computeShader, f.computeShaderSize,
-                                                 ShaderStage::Compute, "main"}).valueOr(nullptr);
+    ShaderDesc csReflDesc{};
+    csReflDesc.stage = ShaderStage::Compute;
+    if (f.backend == Backend::D3D11) {
+        csReflDesc.source = static_cast<const char*>(f.computeShader);
+        csReflDesc.sourceSize = f.computeShaderSize;
+        csReflDesc.language = ShaderLanguage::HLSL;
+        csReflDesc.entryPoint = "CSMain";
+    } else {
+        csReflDesc.code = f.computeShader;
+        csReflDesc.codeSize = f.computeShaderSize;
+    }
+    auto computeShader = f.device->createShader(csReflDesc).valueOr(nullptr);
     auto computeReflection = reflectShader(computeShader.get());
     CHECK(static_cast<bool>(computeReflection));
     if (!computeReflection) return;
@@ -1346,10 +1477,13 @@ void testMemoryStats(Fixture& f) {
 
 // Defragmentation: real relocation on the GPU, contents must survive.
 void testDefragment(Fixture& f) {
+    // Vertex (not Storage) buffers: D3D11 storage buffers are dedicated by API
+    // hazard and never relocate, which would make this test a no-op there.
+    // Vertex buffers are sub-allocated and relocatable on every backend.
     auto makeBuffer = [&](uint32_t size, const void* initialData) {
         BufferDesc b{};
         b.size = size;
-        b.usage = BufferUsage::Storage | BufferUsage::TransferSrc | BufferUsage::TransferDst;
+        b.usage = BufferUsage::Vertex | BufferUsage::TransferSrc | BufferUsage::TransferDst;
         b.memory = MemoryUsage::GpuOnly;
         b.initialData = initialData;
         return f.device->createBuffer(b).valueOr(nullptr);
@@ -1375,13 +1509,11 @@ void testDefragment(Fixture& f) {
                     result.value().movedBuffers, result.value().skipped,
                     static_cast<unsigned long long>(result.value().reclaimedBytes),
                     result.value().releasedBlocks);
-        // CI runners may have different GPU memory layouts; only assert that
-        // defrag completes without error. movedBuffers/reclaimedBytes depend
-        // on the specific driver and heap configuration.
-        if (result.value().movedBuffers > 0) {
-            const MemoryStats after = f.device->memoryStats();
-            CHECK(after.allocatedBytes <= before.allocatedBytes);
-        }
+        // The punched block leaves relocatable ranges: the move count is
+        // deterministic enough (>0) on every backend, including D3D11.
+        CHECK(result.value().movedBuffers > 0);
+        const MemoryStats after = f.device->memoryStats();
+        CHECK(after.allocatedBytes <= before.allocatedBytes);
     }
 
     // Contents of relocated buffers must survive: patterned buffers go through
@@ -1545,7 +1677,10 @@ void testPluggableAllocator(Fixture& f) {
     for (int i = 0; i < 32; ++i) {
         BufferDesc b{};
         b.size = 4096;
-        b.usage = BufferUsage::Storage | BufferUsage::TransferDst;
+        // Vertex (not Storage) buffers: D3D11 storage buffers are dedicated by
+        // API hazard (same-resource UAV aliasing), so Storage would defeat the
+        // sub-allocation this test asserts on that backend.
+        b.usage = BufferUsage::Vertex | BufferUsage::TransferDst;
         auto buffer = device->createBuffer(b).valueOr(nullptr);
         CHECK(buffer != nullptr);
         if (buffer) buffers.push_back(std::move(buffer));
@@ -1572,7 +1707,9 @@ void testPluggableAllocator(Fixture& f) {
     for (int i = 0; i < 8; ++i) {
         BufferDesc b{};
         b.size = 64 * 1024;
-        b.usage = BufferUsage::Storage | BufferUsage::TransferDst;
+        // See the Buddy loop above: keep the allocator assertions independent
+        // of per-backend storage dedup rules.
+        b.usage = BufferUsage::Vertex | BufferUsage::TransferDst;
         ring.push_back(linDevice->createBuffer(b).valueOr(nullptr));
         CHECK(ring.back() != nullptr);
     }
@@ -1625,6 +1762,11 @@ void testAllocatorAndProfiler(Fixture& f) {
     if (f.device->info().supportsTimestamps) {
         CHECK(profiler.results().size() >= 1);
     }
+    // The CPU scope is recorded unconditionally; verify it exists.
+    bool cpuScopeSeen = false;
+    for (const auto& r : profiler.results())
+        if (r.name == std::string("cpu-work")) { cpuScopeSeen = true; break; }
+    CHECK(cpuScopeSeen);
     std::printf("profiler: %zu CPU scopes recorded\\n", profiler.results().size());
 }
 
@@ -1729,31 +1871,23 @@ int main() {
                     fixture.device->info().apiVersion);
         testDiagnostics(fixture);
         testTriangle(fixture);
-        if (backend != Backend::D3D11) {
-            // D3D11 reflection is not implemented yet; skip.
-            testReflection(fixture);
-        }
+        testReflection(fixture);
         testHotShader();
-        if (backend != Backend::D3D11) {
-            // D3D11 prototype does not implement bind groups yet, so compute,
-            // indirect, render graph, multi-queue and ray tracing are skipped.
-            // testDescriptorArray(fixture); // Debug: D3D12 crash
+            // D3D11 implements compute/indirect/render graph; ray tracing and
+            // descriptor arrays do not.
             testCompute(fixture);
             testIndirect(fixture);
-            testRayTracing(fixture);
             testRenderGraph(fixture);
-            testGraphScheduling(fixture);
-            testGraphMultiQueue(fixture);
-        }
+            if (backend != Backend::D3D11) {
+                testRayTracing(fixture);
+                testGraphScheduling(fixture);
+                testGraphMultiQueue(fixture);
+            }
         testTriangle(fixture);
-        if (backend != Backend::D3D11) {
-            // D3D11 prototype cannot create multiple sub-allocated blocks on
-            // this device, so multi-block memory/defrag tests are skipped here.
-            testMemoryStats(fixture);
-            testPluggableAllocator(fixture);
-            testDefragment(fixture);
-            testAllocatorAndProfiler(fixture);
-        }
+        testMemoryStats(fixture);
+        testPluggableAllocator(fixture);
+        testDefragment(fixture);
+        testAllocatorAndProfiler(fixture);
         testPipelineCache(fixture);
         fixture.device->waitIdle();
     }

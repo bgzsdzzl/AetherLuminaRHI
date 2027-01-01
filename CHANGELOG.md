@@ -25,7 +25,7 @@
 ## [Unreleased]
 
 ### 新增
-- **D3D11 后端（0.4 原型，Windows MSVC 仅）**：`source/d3d11/D3D11Backend.cpp` + `D3D11Memory.h/.cpp`，通过统一内存管理（`D3D11Memory` facade + 可插拔子分配器）实现 buffer 子分配（parent + offset）、纹理专用块、着色器编译（HLSL → DXBC  via `D3DCompile`，ALSL → HLSL）、图形/计算管线、bind group/布局、命令缓冲区（即时上下文）、拷贝（buffer→buffer）、核心 draw/dispatch/indirect、`pipelineBarrier` 为 no-op（隐式同步）、push constants（专用 CB @ register 0）、fence/semaphore（CPU 侧）、query pool（NotSupported）、swapchain（NotSupported）、光追/加速结构/SBT/描述符数组（NotSupported）。`Backend` 枚举追加 `D3D11`（增量式，不改动现有 API）；`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；MinGW 不编译 D3D11（缺 `d3d11.h`/`d3dcompiler.h` 与导入库）。
+- **D3D11 后端（0.4，Windows MSVC 仅）**：`source/d3d11/D3D11Backend.cpp` + `D3D11Memory.h/.cpp`，通过统一内存管理（`D3D11Memory` facade + 可插拔子分配器）实现 buffer 子分配（parent + offset；Uniform/Storage/非 GpuOnly 专用分配，indirect 参数缓冲带 `MISC_DRAWINDIRECT_ARGS`）、纹理专用块、着色器编译（HLSL → DXBC via `D3DCompile`，ALSL → HLSL）、**着色器反射**（DXBC 经 `d3dcompiler_47!D3DReflect`：顶点输入 + 资源绑定；DXIL 容器优先走 dxcompiler，经典 DXBC 回退 D3DReflect）、图形/计算管线（含光栅化/混合/深度模板状态，`ScissorEnable` + `setViewport` 播种 scissor）、bind group/布局（VS/PS/CS 按 register 绑定）、命令缓冲区（即时上下文 + 设备级锁串行化，拷贝即时按调用顺序执行）、swapchain（`IDXGISwapChain1` + resize 重建 RTV + present 模式）、读回（staging 纹理 + Map；`endRenderPass` 解绑 RTV/DSV 以允许对渲染目标做拷贝）、拷贝（buffer→buffer / buffer→image / image→buffer）、核心 draw/drawIndexed/dispatch 及 indirect 变体、fence/semaphore（CPU 侧）、`pipelineBarrier` 为 no-op（隐式同步）；push constants（无 D3D11 表示，请求即拒绝 `NotSupported`）、query pool/光追/加速结构/SBT/描述符数组 NotSupported。`Backend` 枚举追加 `D3D11`（增量式，不改动现有 API）；`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；MinGW 不编译 D3D11（缺 `d3d11.h`/`d3dcompiler.h` 与导入库）。
 - Vulkan 增加 `InstanceDesc::vulkanApiVersion`（0 = 1.3）：支持 1.0 / 1.1 / 1.2 / 1.3。1.2+ 启用 buffer device address / 光追；1.1 走 `VK_KHR_buffer_device_address`；1.0 只用 core 特性。`test_render` 新增 1.0/1.1 设备 + 缓冲区测试（当前 574 checks）。
 - **OpenGL 版本选择**：`InstanceDesc` 新增 `openglApiVersion`（编码 `major*100+minor`，0 = 默认 4.5），`OpenGLInstance` 据此请求 3.3/4.0/4.1/4.3/4.5/4.6 core context，驱动返回最接近可用版本并回退，实际版本经 `glGetString(GL_VERSION)` 解析后填入 `DeviceInfo::apiVersion`。`backendName()` 报告实际版本。
 - **OpenGL ES**：新增独立后端 `source/gles/GLESBackend.cpp`（`Backend::OpenGLES`，增量式，不改动现有 API），`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；`cmake/Toolchain-android.cmake` + `android/` 目录提供 Android NDK 交叉编译与 APK 打包模板。EGL 和 GLES 函数在运行时通过系统 EGL 库（Linux `libEGL.so.1` / Android 系统 libEGL）`dlopen` 查找，**库本身不 link 新依赖**；Windows 不提供 GLES（无系统 EGL）；系统无 EGL 时 `createInstance(Backend::OpenGLES)` 返回 `Error::NotSupported`。实现了 GLES 3.x 的 buffer/texture/texture view/sampler/shader（ALSL→GLSL，驱动编译）/图形与计算管线/命令缓冲区（即时上下文）/draw/dispatch/indirect/拷贝/查询池/fence/semaphore；swapchain/光追/描述符数组返回 `NotSupported`。
@@ -34,13 +34,28 @@
 - 无
 
 ### 优化
-- 无
+- D3D11 `copyImageToBuffer`/`copyBufferToImage` 在命令缓冲 `end()` 时统一执行：即时上下文上拷贝必须排在先前 recorded 的 draw/clear 之后。
 
 ### 修复
+- **D3D11（Sourcery 第三轮审查 30 项）**：适配器分类启发式（专用显存 <512MB 视为集成 GPU，`isDiscrete` 不再把 iGPU 报成独显）；`DeviceInfo::isSoftwareRenderer` 按实际设备设置（WARP 回退不再报硬件）；indirect 参数缓冲与回退分配的直接堆由缓冲析构时 `destroyHeap` 释放（原先泄漏至设备销毁）；defrag 移除多余 `AddRef`（每个移动缓冲泄漏一个引用）并改为两阶段（任一 move 不可解析则整体 `abortDefrag`，不再破坏分配账本）；`createBindGroup` 验证动态描述符类型的缓冲非空（绑定空动态条目不再崩溃）；深度模板拷贝拒绝 aspect 限定（整体 texel 语义）；MSAA 纹理的缓冲↔图像拷贝显式拒绝（单采样 staging 与 MSAA 不兼容）；DYNAMIC 上传缓冲作拷贝源显式拒绝（D3D11 禁止动态资源作为 copy source）；`CpuToGpu` Storage 改走 DEFAULT 池（DYNAMIC 无法携带 UAV / 作拷贝源）；绑定组重绑定与归一化类型一致（动态组重绑不再残留旧槽）；绑定跟踪状态提升为设备级共享（多命令缓冲不再互相清除/污染渲染状态）；`present` 失败记入错误日志；带偏移 uniform 跳过时记录错误日志；`createComputePipeline` 同样拒绝 push constants；`nextSubpass` 执行新子通道 loadOp 清除；SRV 仅在 Sampled 用途时创建（附件专用视图不再失败）；`ResizeBuffers` 前释放全部 back-buffer 引用（含 retired 代际，返回指针跨 resize 失效已文档化）；`copyBuffer` 防回绕边界检查（子分配共享父块，越界会踩相邻分配）；profiler 测试断言 CPU scope；D3D11 读回失败改为严格失败（`STRICT_SKIP` 不再豁免 D3D11）；defrag 测试改用可子分配 Vertex 缓冲并断言 moved>0（Vulkan 补 `TransferSrc` usage）；常量缓冲初始数据零填充至对齐宽度（`UpdateSubresource` 不再越界读输入）；`Map`/`Unmap` 与命令共享设备级 `recursive_mutex`（即时上下文线程要求）；解绑块补齐 `IASetVertexBuffers` 的 strides/offsets 数组（nullptr 必需参数导致驱动崩溃）并按特性级别限制 CS UAV 解绑数量；CI `strict-checks.sh` 拒绝含命令替换语法的暂存路径（防下标注入执行任意命令，GH_TOKEN 暴露风险）。
+- **D3D11（Sourcery 第二轮审查 30 项）**：type 1 上传池去掉 UAV 绑定标志（DYNAMIC+UAV 非法，`CreateBuffer` 必败）；常量缓冲 `ByteWidth` 对齐 16；`UniformBufferDynamic`/`StorageBufferDynamic` 按普通变体绑定（不再静默跳过）；跨 set 同寄存器冲突时先解绑旧槽（跟踪保持精确）；`CombinedImageSampler` 解绑时同时清采样器；比较采样器用 `D3D11_FILTER_COMPARISON_*`；边框颜色完整映射（透明白不再是黑）；`Present` 检查 HRESULT 并按 `PresentMode` 选择同步间隔、失败保留轮转索引；resize 失败重试成功后恢复 `valid_`；`S8Uint` 归类深度模板；深度+Sampled 纹理用 TYPELESS 资源 + `R32_FLOAT` 等 SRV 格式（深度可采样）；MSAA 纹理按 Sampled 用途补 SRV 绑定标志；`beginRenderPass` 按渲染区域设置视口/剪裁、按当前 subpass 绑定深度附件、clear 颜色按颜色槽位递增（含未清除）；`FrontAndBack`/`Points` 光栅化模式显式拒绝；`D3D11CreateDevice` 适配器+`D3D_DRIVER_TYPE_UNKNOWN` 正确组合、WARP 回退报告实际适配器；indirect 回退分配保留 `MISC_DRAWINDIRECT_ARGS`、readback indirect 显式拒绝；拷贝偏移用防回绕范围检查；`D3D11Buffer` 共享持有内存门面（缓冲可超越设备存活）；bufferRange 约束 UAV/SRV 视图大小；push constants 请求显式拒绝（修正 CHANGELOG 声明）；triangle 示例 d3d11 选项改用 HLSL 源。
 - `OpenGLAdapter::apiVersion()` 不再硬编码 4.5（返回 0，实际版本在 `DeviceInfo::apiVersion`）。
+- **D3D11**：`D3D11Device` 成员析构顺序（`memOwned_` 必须先于 `allocator_` 声明，否则设备析构时 suballocator 对已释放的内存 facade 调 `destroyHeap`，use-after-free 崩溃）。
+- **D3D11**：type 4（CPU 可写常量缓冲）使用 `D3D11_USAGE_DYNAMIC`——原实现落到 `DEFAULT + CPU_ACCESS_WRITE` 非法组合，`CreateBuffer` 必然失败，`FrameAllocator` 因此无法建块。
+- **D3D11**：动态缓冲首次 `Map` 使用 `WRITE_DISCARD`（`WRITE_NO_OVERWRITE` 首映射非法，动态常量缓冲还需 11.1 特性）。
+- **D3D11**：buffer UAV/SRV 视图携带子分配偏移与 bind-group 条目偏移（`FirstElement`，按偏移缓存）；GpuOnly Storage 保持专用分配（同块资源同时绑两个 UAV 会被运行时去重，破坏 compute 读/写模式）。
+- **D3D11**：`copyImageToBuffer` 走 staging 纹理 + Map（D3D11 无 D3D12 式纹理→缓冲 GPU 拷贝，直接 `CopySubresourceRegion` 被运行时静默丢弃）；`D3D11CommandBuffer` 持有 device 指针（原先恒空导致图像拷贝全部静默跳过）；`endRenderPass` 解绑 RTV/DSV。
+- **D3D11**：图像拷贝全面对齐拷贝语义（Sourcery 审查 30 项）：拷贝即时按调用顺序执行（移除 `end()` 延迟，消除乱序）；DYNAMIC 源经 readback 暂存读取（WRITE_DISCARD 映射会毁掉源数据）；readback 填充经 `mapForWrite`（GpuToCpu 缓冲 READ 映射只读）；staging 行距使用映射 `RowPitch`；行/层步距分离（`bufferRowLength`/`bufferImageHeight`，与 Vulkan `BufferImageCopy` 一致）；staging 暂存尺寸扣除 `bufferOffset`；`subresourceOf` 修正为 `mip + layer * mipLevels`；拷贝盒 right/bottom 使用绝对坐标；DYNAMIC 初始数据用 `WRITE_DISCARD`、常量缓冲 `UpdateSubresource` 不带 box。
+- **D3D11**：管线状态补全——独立混合（`IndependentBlendEnable`）、MSAA 纹理视图维度（`TEXTURE2DMS/-ARRAY` 的 RTV/DSV/SRV）、adjacency/patch 拓扑映射。
+- **D3D11**：命令缓冲——管线切换先解绑旧槽位（防陈旧寄存器绑定）、bind group 槽位按 set 跟踪（多组互不覆盖）、顶点缓冲 null 槽位占位（后续槽位不再错位）、render pass 按当前 subpass `colorAttachments` 顺序绑定 RTV、clear colors 按颜色附件索引消费。
+- **D3D11**：swapchain——构造失败检测（缺 buffer/RTV 即失败）、`ResizeBuffers` 前释放全部 back-buffer 引用、acquire 轮转发号 + present 校验、互斥锁串行化 acquire/present/resize/图像访问。
+- **D3D11**：`D3DBuffer::adopt`（defrag 迁移）失效缓存的 SRV/UAV；DXBC 顶点输入反射区分 `SINT32`；`toDxgi`/`d3d11FormatSize` 全格式对齐（R8/RG8 家族、RGB32 家族、`D32FloatS8Uint` = 8 字节、`RGB10A2` 等）；GpuToCpu indirect 缓冲显式拒绝。
+- **D3D11**：光栅化状态按管线描述创建（原先用驱动默认状态：cull back + CW front，CCW 三角形被整体剔除成黑屏）。
+- **D3D11**：`d3d11FormatSize` RG8 修正为 2 字节；`createBuffer` 拒绝路径补 `fail()` 日志（与 Vulkan 对齐）。
+- **Android**：`MainActivity` 加载 JNI 桥库 `aether_lumina_rhi_example`（原先只加载核心库，JNI 调用必抛 `UnsatisfiedLinkError`）。
 
 ### 验证
-- MSVC（Windows SDK 10.0.22621.0）：D3D11 后端编译 0 error；`ctest` 2/2 通过（`test_core`、`test_render` 均 0 failure；D3D11 已编译进库，`test_render` 尚未加入 D3D11 分支，GPU 端三角/计算/内存/defrag 测试待接入）。
+- MSVC（/W4 /WX，Windows SDK 10.0.28000.0）：全目标 clean 构建 0 warning 0 error（`test_render` 836 checks / 0 failures，AMD Radeon(TM) Graphics 真机，Vulkan 1.0/1.1 + D3D12 + D3D11 三后端全绿；D3D11 覆盖 triangle 逐像素读回、compute/indirect/render graph、反射、Buddy/Linear 可插拔分配、defrag、FrameAllocator+Profiler）。
 - OpenGL 版本选择：MSVC 编译 0 error（GPU context 创建需显示器环境，ctest 为纯单元测试不覆盖）。
 - OpenGL ES：MSVC 编译 0 error；无系统 EGL 库时 `createInstance(Backend::OpenGLES)` 返回 `Error::NotSupported`，库不 link 新依赖。
 

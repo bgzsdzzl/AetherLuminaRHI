@@ -21,11 +21,31 @@ echo "== 3. Text hygiene (LF, no trailing whitespace, EOF newline, no BOM) =="
 grep -qx '\* text=auto eol=lf' .gitattributes || fail ".gitattributes must enforce LF"
 tmp_work="$(mktemp)"
 tmp_staged="$(mktemp)"
-index_snap="$(mktemp)"
-trap 'rm -f "$tmp_work" "$tmp_staged" "$index_snap"' EXIT
+# 捕获固定的索引快照（NUL 化，路径不转义），避免并发暂存与引号转义绕过。
+declare -A staged_sha_map
+# bash re-evaluates associative-array subscripts, so a staged path containing
+# command-substitution syntax would execute inside this CI shell (which holds
+# GH_TOKEN). Reject such paths outright: they are never legitimate.
+unsafe_path() {
+    case "$1" in
+        *'$('*|*'`'*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+while IFS= read -r -d '' rec; do
+    rest="${rec#* }"
+    sha="${rest%% *}"
+    path="${rest#*$'\t'}"
+    if unsafe_path "$path"; then fail "unsafe staged path: $path"; fi
+    staged_sha_map["$path"]="$sha"
+done < <(git ls-files --stage -z)
+staged_sha_for() {
+    local p="$1"
+    if unsafe_path "$p"; then fail "unsafe staged path: $p"; fi
+    printf '%s' "${staged_sha_map[$p]:-}"
+}
 
 # 捕获固定的索引快照，避免并发暂存导致检查绕过。
-git ls-files --stage > "$index_snap"
 
 check_file_content() {
     local content_file="$1" label="$2"
@@ -56,7 +76,7 @@ while IFS= read -r -d '' f; do
         third_party/*|*.spv|*.dxil|*.bin|*.png|*.jpg|*.jpeg|*.asc) continue ;;
     esac
     # 暂存区检查：使用固定索引快照中的 blob，read failure 作为失败（不静默跳过）。
-    staged_sha="$(grep -F $'\t'"$f" "$index_snap" | head -1 | cut -d' ' -f2 || true)"
+    staged_sha="$(staged_sha_for "$f")"
     if [ -n "$staged_sha" ]; then
         git cat-file -p "$staged_sha" > "$tmp_staged" 2>/dev/null || fail "cannot read staged blob for $f"
         check_file_content "$tmp_staged" "$f (staged)" || exit 1
@@ -86,7 +106,7 @@ while IFS= read -r -d '' f; do
         .github/gpg/*|third_party/*|*.spv|*.dxil|*.bin) continue ;;
     esac
     # 检查暂存区：使用固定索引快照中的 blob，read failure 作为失败。
-    staged_sha="$(grep -F $'\t'"$f" "$index_snap" | head -1 | cut -d' ' -f2 || true)"
+    staged_sha="$(staged_sha_for "$f")"
     if [ -n "$staged_sha" ]; then
         git cat-file -p "$staged_sha" > "$tmp_staged" 2>/dev/null || fail "cannot read staged blob for $f"
         if LC_ALL=C grep -nE "$w1|$w2" "$tmp_staged"; then

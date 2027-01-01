@@ -139,7 +139,8 @@ int main(int argc, char** argv) {
     InstanceDesc instanceDesc{};
     instanceDesc.enableValidation = true;
     instanceDesc.preferredBackend = (argc > 2 && std::strcmp(argv[2], "d3d12") == 0)
-        ? Backend::D3D12 : (argc > 2 && std::strcmp(argv[2], "opengl") == 0 ? Backend::OpenGL : Backend::Vulkan);
+        ? Backend::D3D12 : (argc > 2 && std::strcmp(argv[2], "opengl") == 0 ? Backend::OpenGL
+        : (argc > 2 && std::strcmp(argv[2], "d3d11") == 0 ? Backend::D3D11 : Backend::Vulkan));
     auto instanceResult = createInstance(instanceDesc);
     if (!instanceResult) {
         std::fprintf(stderr, "Failed to create instance: %s\n", errorToString(instanceResult.error()));
@@ -166,18 +167,25 @@ int main(int argc, char** argv) {
     }
 
     const bool useD3D12 = instanceDesc.preferredBackend == Backend::D3D12;
+    const bool useD3D11 = instanceDesc.preferredBackend == Backend::D3D11;
     const bool useOpenGL = instanceDesc.preferredBackend == Backend::OpenGL;
+    // D3D11 compiles HLSL source at shader-creation time; SPIR-V/DXIL blobs
+    // cannot be fed to its D3DCompile path.
     const char* vertexFile = useD3D12 ? "shaders/d3d12_triangle_vs.dxil"
+        : useD3D11 ? "shaders/triangle.hlsl"
         : useOpenGL ? "shaders/triangle.vert" : "shaders/triangle.vert.spv";
     const char* fragmentFile = useD3D12 ? "shaders/d3d12_triangle_ps.dxil"
+        : useD3D11 ? "shaders/triangle.hlsl"
         : useOpenGL ? "shaders/triangle.frag" : "shaders/triangle.frag.spv";
     auto vertexBytes = readFile(vertexFile);
     auto fragmentBytes = readFile(fragmentFile);
     if (vertexBytes.empty() || fragmentBytes.empty()) {
         auto buildPath = [&](const char* name) { return std::string(shaderDir) + "/" + name; };
         vertexBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_vs.dxil"
+            : useD3D11 ? "triangle.hlsl"
             : useOpenGL ? "triangle.vert" : "triangle.vert.spv").c_str());
         fragmentBytes = readFile(buildPath(useD3D12 ? "d3d12_triangle_ps.dxil"
+            : useD3D11 ? "triangle.hlsl"
             : useOpenGL ? "triangle.frag" : "triangle.frag.spv").c_str());
     }
     if (vertexBytes.empty() || fragmentBytes.empty()) {
@@ -187,9 +195,9 @@ int main(int argc, char** argv) {
 
     ShaderDesc vsDesc{};
     vsDesc.stage = ShaderStage::Vertex;
-    vsDesc.entryPoint = "main";
-    if (useOpenGL) {
-        vsDesc.language = ShaderLanguage::GLSL;
+    vsDesc.entryPoint = useD3D11 ? "VSMain" : "main";
+    if (useOpenGL || useD3D11) {
+        vsDesc.language = useD3D11 ? ShaderLanguage::HLSL : ShaderLanguage::GLSL;
         vsDesc.source = reinterpret_cast<const char*>(vertexBytes.data());
         vsDesc.sourceSize = vertexBytes.size();
     } else {
@@ -201,9 +209,9 @@ int main(int argc, char** argv) {
 
     ShaderDesc fsDesc{};
     fsDesc.stage = ShaderStage::Fragment;
-    fsDesc.entryPoint = "main";
-    if (useOpenGL) {
-        fsDesc.language = ShaderLanguage::GLSL;
+    fsDesc.entryPoint = useD3D11 ? "PSMain" : "main";
+    if (useOpenGL || useD3D11) {
+        fsDesc.language = useD3D11 ? ShaderLanguage::HLSL : ShaderLanguage::GLSL;
         fsDesc.source = reinterpret_cast<const char*>(fragmentBytes.data());
         fsDesc.sourceSize = fragmentBytes.size();
     } else {
