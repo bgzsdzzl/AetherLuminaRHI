@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 bgzsdzzl
+// Copyright (c) 2026 bgzsdzzl
 // D3D11 backend (feature level 11/12, immediate context).
 #ifndef NOMINMAX
 #define NOMINMAX
