@@ -53,6 +53,9 @@ public:
         return blockBuffer(allocation);
     }
     void* map(const mem::SubAllocation& allocation);
+    // CPU-write mapping (WRITE_DISCARD for dynamic, WRITE for staging);
+    // used by image readback to fill a GpuToCpu buffer before a READ map.
+    void* mapForWrite(const mem::SubAllocation& allocation);
     void unmap(const mem::SubAllocation& allocation);
 
 private:
@@ -60,6 +63,7 @@ private:
         Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
         uint32_t type = 0;
         void* mappedBase = nullptr;
+        bool mappedWrite = false; // current mapping mode (WRITE vs READ)
         int mapCount = 0;
     };
 

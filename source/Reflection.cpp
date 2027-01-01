@@ -382,11 +382,21 @@ bool reflectDxbc(const void* code, size_t size, ShaderStage stage, ShaderReflect
         input.location = desc.Register;
         const uint32_t components = desc.Mask == 0xf ? 4 : desc.Mask == 0x7 ? 3
                                   : desc.Mask == 0x3 ? 2 : 1;
-        const bool floating = desc.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32;
-        input.format = components == 1 ? (floating ? Format::R32Float : Format::R32Uint)
-                     : components == 2 ? (floating ? Format::RG32Float : Format::RG32Uint)
-                     : components == 3 ? (floating ? Format::RGB32Float : Format::RGB32Uint)
-                                       : (floating ? Format::RGBA32Float : Format::RGBA32Uint);
+        input.format = components == 1
+            ? (desc.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? Format::R32Float
+               : desc.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? Format::R32Sint
+                                                                     : Format::R32Uint)
+            : components == 2
+            ? (desc.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? Format::RG32Float
+               : desc.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? Format::RG32Sint
+                                                                     : Format::RG32Uint)
+            : components == 3
+            ? (desc.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? Format::RGB32Float
+               : desc.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? Format::RGB32Sint
+                                                                     : Format::RGB32Uint)
+            : (desc.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? Format::RGBA32Float
+               : desc.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? Format::RGBA32Sint
+                                                                     : Format::RGBA32Uint);
         out.vertexInputs.push_back(std::move(input));
     }
     return !out.bindings.empty() || !out.vertexInputs.empty();

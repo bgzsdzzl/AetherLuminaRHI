@@ -27,6 +27,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
+
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,53 +51,80 @@ namespace {
 // ---- enum conversions (kept minimal) ----
 uint32_t d3d11FormatSize(Format f) noexcept {
     switch (f) {
-        case Format::R8Unorm: case Format::R8Uint: case Format::R8Sint: return 1;
-        case Format::RG8Unorm: case Format::RG8Uint: case Format::RG8Sint: return 2;
+        case Format::R8Unorm: case Format::R8Snorm: case Format::R8Uint:
+        case Format::R8Sint: return 1;
+        case Format::RG8Unorm: case Format::RG8Snorm: case Format::RG8Uint:
+        case Format::RG8Sint: return 2;
         case Format::R16Float: case Format::R16Uint:
         case Format::R16Sint: case Format::R16Unorm: case Format::R16Snorm:
         case Format::D16Unorm: return 2;
-        case Format::S8Uint: return 4; // D24_UNORM_S8_UINT is 4 bytes
-        case Format::RGBA8Unorm: case Format::RGBA8UnormSrgb: case Format::BGRA8Unorm:
-        case Format::BGRA8UnormSrgb: case Format::R32Float: case Format::R32Uint:
-        case Format::R32Sint: case Format::D32Float: case Format::D24UnormS8Uint:
-        case Format::D32FloatS8Uint: return 4;
+        case Format::RGBA8Unorm: case Format::RGBA8UnormSrgb: case Format::RGBA8Snorm:
+        case Format::RGBA8Uint: case Format::RGBA8Sint: case Format::BGRA8Unorm:
+        case Format::BGRA8UnormSrgb: case Format::RGB10A2Unorm:
+        case Format::R32Float: case Format::R32Uint: case Format::R32Sint:
+        case Format::D32Float: case Format::D24UnormS8Uint: return 4;
+        case Format::S8Uint: return 4; // backed by D24_UNORM_S8_UINT (see toDxgi)
         case Format::RG16Float: case Format::RG16Uint: case Format::RG16Sint:
         case Format::RG16Unorm: case Format::RG16Snorm: return 4;
         case Format::RGBA16Float: case Format::RGBA16Unorm: case Format::RGBA16Snorm:
         case Format::RGBA16Uint: case Format::RGBA16Sint: return 8;
         case Format::RG32Float: case Format::RG32Uint: case Format::RG32Sint: return 8;
         case Format::RGBA32Float: case Format::RGBA32Uint: case Format::RGBA32Sint: return 16;
-        case Format::RGB32Float: case Format::RGB32Uint: case Format::RGB32Sint: return 16;
+        case Format::RGB32Float: case Format::RGB32Uint: case Format::RGB32Sint: return 12;
+        case Format::D32FloatS8Uint: return 8; // R32G8X24_TYPELESS packed depth+stencil
         default: return 4;
     }
 }
 
 DXGI_FORMAT toDxgi(Format format) noexcept {
     switch (format) {
+        case Format::R8Unorm: return DXGI_FORMAT_R8_UNORM;
+        case Format::R8Snorm: return DXGI_FORMAT_R8_SNORM;
+        case Format::R8Uint: return DXGI_FORMAT_R8_UINT;
+        case Format::R8Sint: return DXGI_FORMAT_R8_SINT;
+        case Format::RG8Unorm: return DXGI_FORMAT_R8G8_UNORM;
+        case Format::RG8Snorm: return DXGI_FORMAT_R8G8_SNORM;
+        case Format::RG8Uint: return DXGI_FORMAT_R8G8_UINT;
+        case Format::RG8Sint: return DXGI_FORMAT_R8G8_SINT;
         case Format::RGBA8Unorm: return DXGI_FORMAT_R8G8B8A8_UNORM;
         case Format::RGBA8UnormSrgb: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        case Format::RGBA8Snorm: return DXGI_FORMAT_R8G8B8A8_SNORM;
+        case Format::RGBA8Uint: return DXGI_FORMAT_R8G8B8A8_UINT;
+        case Format::RGBA8Sint: return DXGI_FORMAT_R8G8B8A8_SINT;
         case Format::BGRA8Unorm: return DXGI_FORMAT_B8G8R8A8_UNORM;
         case Format::BGRA8UnormSrgb: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        case Format::RGB10A2Unorm: return DXGI_FORMAT_R10G10B10A2_UNORM;
+        case Format::R16Unorm: return DXGI_FORMAT_R16_UNORM;
+        case Format::R16Snorm: return DXGI_FORMAT_R16_SNORM;
+        case Format::R16Uint: return DXGI_FORMAT_R16_UINT;
+        case Format::R16Sint: return DXGI_FORMAT_R16_SINT;
+        case Format::R16Float: return DXGI_FORMAT_R16_FLOAT;
+        case Format::RG16Unorm: return DXGI_FORMAT_R16G16_UNORM;
+        case Format::RG16Snorm: return DXGI_FORMAT_R16G16_SNORM;
+        case Format::RG16Uint: return DXGI_FORMAT_R16G16_UINT;
+        case Format::RG16Sint: return DXGI_FORMAT_R16G16_SINT;
+        case Format::RG16Float: return DXGI_FORMAT_R16G16_FLOAT;
+        case Format::RGBA16Unorm: return DXGI_FORMAT_R16G16B16A16_UNORM;
+        case Format::RGBA16Snorm: return DXGI_FORMAT_R16G16B16A16_SNORM;
+        case Format::RGBA16Uint: return DXGI_FORMAT_R16G16B16A16_UINT;
+        case Format::RGBA16Sint: return DXGI_FORMAT_R16G16B16A16_SINT;
+        case Format::RGBA16Float: return DXGI_FORMAT_R16G16B16A16_FLOAT;
         case Format::R32Float: return DXGI_FORMAT_R32_FLOAT;
         case Format::R32Uint: return DXGI_FORMAT_R32_UINT;
         case Format::R32Sint: return DXGI_FORMAT_R32_SINT;
+        case Format::RG32Float: return DXGI_FORMAT_R32G32_FLOAT;
+        case Format::RG32Uint: return DXGI_FORMAT_R32G32_UINT;
+        case Format::RG32Sint: return DXGI_FORMAT_R32G32_SINT;
+        case Format::RGB32Float: return DXGI_FORMAT_R32G32B32_FLOAT;
+        case Format::RGB32Uint: return DXGI_FORMAT_R32G32B32_UINT;
+        case Format::RGB32Sint: return DXGI_FORMAT_R32G32B32_SINT;
+        case Format::RGBA32Float: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+        case Format::RGBA32Uint: return DXGI_FORMAT_R32G32B32A32_UINT;
+        case Format::RGBA32Sint: return DXGI_FORMAT_R32G32B32A32_SINT;
+        case Format::D16Unorm: return DXGI_FORMAT_D16_UNORM;
         case Format::D32Float: return DXGI_FORMAT_D32_FLOAT;
         case Format::D24UnormS8Uint: return DXGI_FORMAT_D24_UNORM_S8_UINT;
         case Format::D32FloatS8Uint: return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
-        case Format::D16Unorm: return DXGI_FORMAT_D16_UNORM;
-        case Format::R16Float: return DXGI_FORMAT_R16_FLOAT;
-        case Format::R16Uint: return DXGI_FORMAT_R16_UINT;
-        case Format::R16Sint: return DXGI_FORMAT_R16_SINT;
-        case Format::RG16Float: return DXGI_FORMAT_R16G16_FLOAT;
-        case Format::RG16Uint: return DXGI_FORMAT_R16G16_UINT;
-        case Format::RG16Sint: return DXGI_FORMAT_R16G16_SINT;
-        case Format::RGBA16Float: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-        case Format::RGBA16Unorm: return DXGI_FORMAT_R16G16B16A16_UNORM;
-        case Format::RGBA16Uint: return DXGI_FORMAT_R16G16B16A16_UINT;
-        case Format::RG32Float: return DXGI_FORMAT_R32G32_FLOAT;
-        case Format::RG32Uint: return DXGI_FORMAT_R32G32_UINT;
-        case Format::RGBA32Float: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-        case Format::RGBA32Uint: return DXGI_FORMAT_R32G32B32A32_UINT;
         case Format::S8Uint: return DXGI_FORMAT_D24_UNORM_S8_UINT; // stencil-only handled via aspect
         default: return DXGI_FORMAT_R8G8B8A8_UNORM;
     }
@@ -112,6 +142,11 @@ D3D11_PRIMITIVE_TOPOLOGY toD3D11Topology(PrimitiveTopology topology) noexcept {
         case PrimitiveTopology::LineStrip: return D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP;
         case PrimitiveTopology::TriangleList: return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
         case PrimitiveTopology::TriangleStrip: return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+        case PrimitiveTopology::LineListWithAdjacency: return D3D11_PRIMITIVE_TOPOLOGY_LINELIST_ADJ;
+        case PrimitiveTopology::LineStripWithAdjacency: return D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP_ADJ;
+        case PrimitiveTopology::TriangleListWithAdjacency: return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST_ADJ;
+        case PrimitiveTopology::TriangleStripWithAdjacency: return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP_ADJ;
+        case PrimitiveTopology::PatchList: return D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST; // control-point count set separately
         default: return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     }
 }
@@ -213,6 +248,13 @@ public:
         mapped_ = mem_->map(placement_);
         return mapped_;
     }
+    // CPU-write mapping for readback fill (see D3D11Memory::mapForWrite).
+    void* mapForWrite() noexcept {
+        if (mapped_) return mapped_;
+        if (desc_.memory == MemoryUsage::GpuOnly) return nullptr;
+        mapped_ = mem_->mapForWrite(placement_);
+        return mapped_;
+    }
     void unmap() noexcept override {
         if (mapped_) { mem_->unmap(placement_); mapped_ = nullptr; }
     }
@@ -226,39 +268,45 @@ public:
     bool isMapped() const noexcept { return mapped_ != nullptr; }
     // Lazily created UAV/SRV views for StorageBuffer bindings. D3D11 has no
     // buffer view stride in the API, so views use the same 4-byte structure
-    // stride convention as the D3D12 descriptor arrays.
-    ID3D11UnorderedAccessView* uav() const {
-        if (!uav_ && device_ && resource_) {
-            D3D11_BUFFER_DESC bd{};
-            resource_->GetDesc(&bd);
+    // stride convention as the D3D12 descriptor arrays. Views honor both the
+    // sub-allocation offset inside the parent block and (for entries with a
+    // range) the bind-group entry offset.
+    ID3D11UnorderedAccessView* uav() const { return uavAt(0); }
+    ID3D11UnorderedAccessView* uavAt(uint64_t entryOffset) const {
+        auto& view = uavs_[entryOffset];
+        if (!view && device_ && resource_) {
             D3D11_UNORDERED_ACCESS_VIEW_DESC d{};
             d.Format = DXGI_FORMAT_R32_UINT;
             d.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-            d.Buffer.FirstElement = static_cast<UINT>(placement_.offset / 4);
-            d.Buffer.NumElements = static_cast<UINT>(desc_.size / 4);
-            if (SUCCEEDED(device_->CreateUnorderedAccessView(resource_.Get(), &d, &uav_)))
-                return uav_.Get();
+            d.Buffer.FirstElement = static_cast<UINT>((placement_.offset + entryOffset) / 4);
+            d.Buffer.NumElements = static_cast<UINT>((desc_.size - entryOffset) / 4);
+            if (SUCCEEDED(device_->CreateUnorderedAccessView(resource_.Get(), &d, &view)))
+                return view.Get();
         }
-        return uav_.Get();
+        return view.Get();
     }
-    ID3D11ShaderResourceView* srv() const {
-        if (!srv_ && device_ && resource_) {
-            D3D11_BUFFER_DESC bd{};
-            resource_->GetDesc(&bd);
+    ID3D11ShaderResourceView* srv() const { return srvAt(0); }
+    ID3D11ShaderResourceView* srvAt(uint64_t entryOffset) const {
+        auto& view = srvs_[entryOffset];
+        if (!view && device_ && resource_) {
             D3D11_SHADER_RESOURCE_VIEW_DESC d{};
             d.Format = DXGI_FORMAT_R32_UINT;
             d.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-            d.Buffer.FirstElement = static_cast<UINT>(placement_.offset / 4);
-            d.Buffer.NumElements = static_cast<UINT>(desc_.size / 4);
-            if (SUCCEEDED(device_->CreateShaderResourceView(resource_.Get(), &d, &srv_)))
-                return srv_.Get();
+            d.Buffer.FirstElement = static_cast<UINT>((placement_.offset + entryOffset) / 4);
+            d.Buffer.NumElements = static_cast<UINT>((desc_.size - entryOffset) / 4);
+            if (SUCCEEDED(device_->CreateShaderResourceView(resource_.Get(), &d, &view)))
+                return view.Get();
         }
-        return srv_.Get();
+        return view.Get();
     }
     void setDevice(ComPtr<ID3D11Device> device) { device_ = std::move(device); }
     void adopt(ComPtr<ID3D11Buffer> resource, mem::SubAllocation placement) {
         resource_ = std::move(resource);
         placement_ = placement;
+        // Cached views reference the previous resource/offset: drop them so
+        // the next bind recreates views against the new allocation.
+        uavs_.clear();
+        srvs_.clear();
     }
 private:
     BufferDesc desc_{};
@@ -270,8 +318,8 @@ private:
     D3D11Memory* mem_ = nullptr;
     std::shared_ptr<mem::ISubAllocator> allocator_;
     mutable ComPtr<ID3D11Device> device_;
-    mutable ComPtr<ID3D11UnorderedAccessView> uav_;
-    mutable ComPtr<ID3D11ShaderResourceView> srv_;
+    mutable std::unordered_map<uint64_t, ComPtr<ID3D11UnorderedAccessView>> uavs_;
+    mutable std::unordered_map<uint64_t, ComPtr<ID3D11ShaderResourceView>> srvs_;
 };
 
 // ---- Texture ----
@@ -453,29 +501,45 @@ public:
         ComPtr<ID3D11Device> dev; sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev);
         for (uint32_t i = 0; i < count_; ++i) {
             ComPtr<ID3D11Texture2D> tex;
-            if (SUCCEEDED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
-                TextureDesc td{}; td.extent = {w, h}; td.format = fmt; td.mipLevels = 1; td.arrayLayers = 1;
-                auto t = std::make_shared<D3D11Texture>(td, tex);
-                textures_.push_back(t);
-                ComPtr<ID3D11RenderTargetView> rtv;
-                if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
-                auto v = std::make_shared<D3D11TextureView>(t.get(), TextureViewDesc{}, nullptr, rtv, nullptr, nullptr);
-                views_.push_back(v);
+            if (FAILED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) {
+                valid_ = false;
+                break;
             }
+            TextureDesc td{}; td.extent = {w, h}; td.format = fmt; td.mipLevels = 1; td.arrayLayers = 1;
+            auto t = std::make_shared<D3D11Texture>(td, tex);
+            ComPtr<ID3D11RenderTargetView> rtv;
+            if (!dev || FAILED(dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv)) || !rtv) {
+                valid_ = false;
+                break;
+            }
+            textures_.push_back(std::move(t));
+            views_.push_back(std::make_shared<D3D11TextureView>(
+                textures_.back().get(), TextureViewDesc{}, nullptr, rtv, nullptr, nullptr));
         }
+        if (textures_.size() != count_) valid_ = false;
     }
+    bool valid() const noexcept { return valid_; }
     ~D3D11Swapchain() override = default;
     Expected<AcquireResult> acquireNextImage(ISemaphore*, IFence*) noexcept override {
-        AcquireResult r{}; r.imageIndex = current_; return r;
-    }
-    void present(uint32_t /*imageIndex*/, std::span<ISemaphore* const>) noexcept override {
-        sc_->Present(1, 0);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!valid_) return unexpected(Error::OutOfMemory);
+        // D3D11 flips implicitly in Present(); hand out rotating indices so
+        // concurrent acquisitions never receive the same slot twice.
+        AcquireResult r{}; r.imageIndex = current_;
         current_ = (current_ + 1) % (count_ ? count_ : 1);
+        return r;
+    }
+    void present(uint32_t imageIndex, std::span<ISemaphore* const>) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (imageIndex >= count_) return; // ignore invalid indices
+        sc_->Present(1, 0); // D3D11 selects the back buffer itself
     }
     ITextureView* getImageView(uint32_t i) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
         return i < views_.size() ? views_[i].get() : nullptr;
     }
     ITexture* getImage(uint32_t i) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex_);
         return i < textures_.size() ? textures_[i].get() : nullptr;
     }
     uint32_t imageCount() const noexcept override { return count_; }
@@ -483,21 +547,38 @@ public:
     Format format() const noexcept override { return fmt_; }
     Expected<void> resize(uint32_t w, uint32_t h) noexcept override {
         if (w == 0 || h == 0) return unexpected(Error::InvalidArgument);
+        std::lock_guard<std::mutex> lock(mutex_);
+        // DXGI requires every back-buffer reference released before
+        // ResizeBuffers; drop the old textures/views first.
+        views_.clear();
+        textures_.clear();
+        if (FAILED(sc_->ResizeBuffers(count_, w, h, toDxgi(fmt_), 0))) {
+            valid_ = false;
+            return unexpected(Error::OutOfMemory);
+        }
+        ComPtr<ID3D11Device> dev;
+        if (FAILED(sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev))) {
+            valid_ = false;
+            return unexpected(Error::OutOfMemory);
+        }
         std::vector<std::shared_ptr<D3D11Texture>> textures;
         std::vector<std::shared_ptr<D3D11TextureView>> views;
-        if (FAILED(sc_->ResizeBuffers(count_, w, h, toDxgi(fmt_), 0))) return unexpected(Error::OutOfMemory);
-        ComPtr<ID3D11Device> dev;
-        if (FAILED(sc_->GetDevice(__uuidof(ID3D11Device), (void**)&dev))) return unexpected(Error::OutOfMemory);
         for (uint32_t i = 0; i < count_; ++i) {
             ComPtr<ID3D11Texture2D> tex;
-            if (FAILED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex))) return unexpected(Error::OutOfMemory);
+            if (FAILED(sc_->GetBuffer(i, __uuidof(ID3D11Texture2D), &tex)) || !tex) {
+                valid_ = false;
+                return unexpected(Error::OutOfMemory);
+            }
             TextureDesc td{}; td.extent = {w, h}; td.format = fmt_; td.mipLevels = 1; td.arrayLayers = 1;
             auto t = std::make_shared<D3D11Texture>(td, tex);
-            textures.push_back(t);
             ComPtr<ID3D11RenderTargetView> rtv;
-            if (dev) dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv);
+            if (!dev || FAILED(dev->CreateRenderTargetView(tex.Get(), nullptr, &rtv)) || !rtv) {
+                valid_ = false;
+                return unexpected(Error::OutOfMemory);
+            }
+            textures.push_back(std::move(t));
             views.push_back(std::make_shared<D3D11TextureView>(
-                t.get(), TextureViewDesc{}, nullptr, rtv, nullptr, nullptr));
+                textures.back().get(), TextureViewDesc{}, nullptr, rtv, nullptr, nullptr));
         }
         w_ = w; h_ = h;
         textures_ = std::move(textures);
@@ -511,6 +592,9 @@ private:
     Format fmt_;
     uint32_t count_;
     uint32_t current_ = 0;
+    bool valid_ = true;
+    // Serializes acquire/present/image access against resize.
+    mutable std::mutex mutex_;
     std::vector<std::shared_ptr<D3D11Texture>> textures_;
     std::vector<std::shared_ptr<D3D11TextureView>> views_;
 };
@@ -534,7 +618,8 @@ bool createStagingTexture(ID3D11Device* dev, uint32_t w, uint32_t h, Format fmt,
 }
 
 UINT subresourceOf(const TextureDesc& td, uint32_t mip, uint32_t layer) noexcept {
-    return mip * td.arrayLayers + layer;
+    // D3D11 subresource index: mip + layer * mipLevels (NOT mip * layers).
+    return mip + layer * td.mipLevels;
 }
 
 } // namespace
@@ -546,8 +631,6 @@ public:
     void begin(Flags<CommandBufferUsage>) noexcept override { recording_ = true; }
     void end() noexcept override {
         recording_ = false;
-        for (auto& f : deferred_) f();
-        deferred_.clear();
     }
     bool isRecording() const noexcept override { return recording_; }
     void reset() noexcept override {}
@@ -556,9 +639,25 @@ public:
                          uint32_t clearStencil) noexcept override {
         auto* f = fb ? static_cast<D3D11Framebuffer*>(fb->nativeHandle()) : nullptr;
         if (!f || !ctx_) return;
+        // Bind the RTVs in the active subpass's colorAttachments order (null
+        // placeholders keep the OM slot mapping intact). Only the first subpass
+        // is materialized on this backend; nextSubpass() is a no-op.
         std::vector<ID3D11RenderTargetView*> rtvs;
-        rtvs.reserve(f->rtvs.size());
-        for (auto* rv : f->rtvs) if (rv) rtvs.push_back(rv);
+        std::vector<uint32_t> rtvAttachments; // subpass slot -> pass attachment index
+        if (f->d.renderPass && !f->d.renderPass->desc().subpasses.empty()) {
+            const auto& subpass = f->d.renderPass->desc().subpasses.front();
+            rtvs.resize(subpass.colorAttachments.size(), nullptr);
+            rtvAttachments.resize(subpass.colorAttachments.size(), 0);
+            for (size_t s = 0; s < subpass.colorAttachments.size(); ++s) {
+                const uint32_t att = subpass.colorAttachments[s];
+                if (att < f->rtvs.size()) {
+                    rtvs[s] = f->rtvs[att];
+                    rtvAttachments[s] = att;
+                }
+            }
+        } else {
+            for (size_t i = 0; i < f->rtvs.size(); ++i) rtvs.push_back(f->rtvs[i]);
+        }
         ID3D11DepthStencilView* dsv = nullptr;
         for (auto* dv : f->dvs) if (dv) { dsv = dv; break; }
         if (!rtvs.empty() || dsv)
@@ -566,12 +665,20 @@ public:
 
         const size_t passCount = f->d.renderPass ? f->d.renderPass->desc().attachments.size() : 0;
         const auto* pass = f->d.renderPass ? f->d.renderPass->desc().attachments.data() : nullptr;
-        for (size_t i = 0; i < passCount && i < f->rtvs.size(); ++i) {
-            if (!f->rtvs[i] || !pass || pass[i].loadOp != AttachmentLoadOp::Clear) continue;
-            Color4f color = pass[i].clearColor;
-            if (i < clearColors.size()) color = clearColors[i];
+        // Clear colors are indexed by color attachment, not by pass attachment:
+        // depth/stencil attachments do not consume a clear color.
+        uint32_t colorIndex = 0;
+        // Note: D3D11 Clear* always clear the whole view. Vulkan's loadOp=Clear
+        // only defines content inside the render area (outside is undefined),
+        // so a full clear is a conforming implementation of that contract.
+        for (size_t s = 0; s < rtvs.size(); ++s) {
+            const uint32_t att = rtvAttachments[s];
+            if (!rtvs[s] || !pass || att >= passCount || pass[att].loadOp != AttachmentLoadOp::Clear) continue;
+            Color4f color = pass[att].clearColor;
+            if (colorIndex < clearColors.size()) color = clearColors[colorIndex];
+            ++colorIndex;
             float c[4] = { color.r, color.g, color.b, color.a };
-            ctx_->ClearRenderTargetView(f->rtvs[i], c);
+            ctx_->ClearRenderTargetView(rtvs[s], c);
         }
         for (size_t i = 0; i < passCount && i < f->dvs.size(); ++i) {
             if (!f->dvs[i] || !pass || pass[i].loadOp != AttachmentLoadOp::Clear) continue;
@@ -589,6 +696,10 @@ public:
         ctx_->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, nullRtvs, nullptr);
     }
     void bindPipeline(IPipeline* pipeline) noexcept override {
+        // Unbind tracked slots from the immediate context before dropping the
+        // tracking list, otherwise registers a later pipeline does not replace
+        // keep referencing the previous pipeline's resources.
+        for (const auto& s : bound_) unbindSlot(s);
         bound_.clear();
         currentPipeline_ = static_cast<D3D11Pipeline*>(pipeline);
         if (!currentPipeline_ || !ctx_) return;
@@ -616,12 +727,13 @@ public:
         offs.reserve(buffers.size());
         for (size_t i = 0; i < buffers.size(); ++i) {
             auto* b = static_cast<D3D11Buffer*>(buffers[i]);
-            if (!b) continue;
-            bufs.push_back(b->resource());
+            // Null entries keep their slot (bound as null) so later buffers
+            // land on the input slots the caller asked for.
+            bufs.push_back(b ? b->resource() : nullptr);
             const uint32_t slot = firstBinding + static_cast<uint32_t>(i);
-            strides.push_back(currentPipeline_ ? currentPipeline_->vertexStrideForSlot(slot) : 0);
+            strides.push_back(b && currentPipeline_ ? currentPipeline_->vertexStrideForSlot(slot) : 0);
             // Sub-allocated buffers live inside a larger heap block.
-            const UINT base = static_cast<UINT>(b->placement().offset);
+            const UINT base = b ? static_cast<UINT>(b->placement().offset) : 0;
             offs.push_back(base + static_cast<UINT>(i < offsets.size() ? offsets[i] : 0));
         }
         if (bufs.empty()) return;
@@ -642,10 +754,11 @@ public:
         auto* g = static_cast<D3D11BindGroup*>(group);
         if (set >= p->bindGroupLayouts().size()) return;
 
-        // Drop slots for this pipeline that the new group no longer describes,
-        // so a re-bind cannot leave stale resources in a shader register.
+        // Drop slots of THIS set that the new group no longer describes, so a
+        // re-bind cannot leave stale resources in a shader register. Slots from
+        // other sets stay bound (binding group N must not unbind group M).
         for (size_t i = bound_.size(); i-- > 0;) {
-            if (bound_[i].pipeline != pipeline) continue;
+            if (bound_[i].pipeline != pipeline || bound_[i].set != set) continue;
             bool still = false;
             for (const auto& e : g->entries())
                 if (e.binding == bound_[i].reg && e.type == bound_[i].type) { still = true; break; }
@@ -669,6 +782,7 @@ public:
             auto addSlot = [&](BindStage stage, uint32_t reg) {
                 BoundSlot slot{};
                 slot.pipeline = pipeline;
+                slot.set = set;
                 slot.stage = stage;
                 slot.reg = reg;
                 slot.type = e.type;
@@ -717,12 +831,13 @@ public:
                     auto* b = static_cast<D3D11Buffer*>(e.buffer);
                     slot.buffer = b->resource();
                     if (b->desc().usage.has(BufferUsage::Storage) && stage == BindStage::CS) {
-                        slot.uav = b->uav();
+                        // Views honor the entry offset/range (4-byte elements).
+                        slot.uav = b->uavAt(e.bufferOffset);
                         slot.isUav = slot.uav != nullptr;
                         ID3D11UnorderedAccessView* uav = slot.uav.Get();
                         if (uav) ctx_->CSSetUnorderedAccessViews(reg, 1, &uav, nullptr);
                     } else {
-                        slot.srv = b->srv();
+                        slot.srv = b->srvAt(e.bufferOffset);
                         slot.isUav = false;
                         ID3D11ShaderResourceView* srv = slot.srv.Get();
                         if (srv) {
@@ -749,7 +864,10 @@ public:
                 bound_.push_back(std::move(slot));
             };
 
-            if (e.bufferOffset != 0) continue; // D3D11 binds whole resources only.
+            // Constant buffers cannot be bound with an offset in D3D11
+            // (SetConstantBuffers binds whole resources only); those entries
+            // are skipped, while storage views above honor entry offsets.
+            if (e.type == DescriptorType::UniformBuffer && e.bufferOffset != 0) continue;
             if (p->isCompute()) addSlot(BindStage::CS, e.binding);
             else {
                 if (stages.has(ShaderStage::Vertex)) addSlot(BindStage::VS, e.binding);
@@ -810,11 +928,9 @@ public:
         }
     }
     void copyBufferToImage(IBuffer* src, ITexture* dst, ImageLayout, std::span<const BufferImageCopy> regions) noexcept override {
-        // Deferred: D3D11 executes on the immediate context, so a readback copy
-        // must run after the previously recorded draws/clears, not while they
-        // are still in flight.
-        std::vector<BufferImageCopy> owned(regions.begin(), regions.end());
-        deferred_.push_back([this, src, dst, owned]() { doCopyBufferToImage(src, dst, owned); });
+        // The immediate context executes in call order, so the copy runs right
+        // here, after any draws/clears recorded earlier in this command buffer.
+        doCopyBufferToImage(src, dst, regions);
     }
     void doCopyBufferToImage(IBuffer* src, ITexture* dst, std::span<const BufferImageCopy> regions) noexcept {
         auto* b = static_cast<D3D11Buffer*>(src);
@@ -822,23 +938,29 @@ public:
         if (!b || !t || !ctx_ || !device_) return;
         const auto& td = t->desc();
         const uint64_t bpp = d3d11FormatSize(td.format);
-        const bool ownMap = !b->isMapped();
-        void* cpuSrc = b->map();
+        // DYNAMIC (CpuToGpu) buffers can only be mapped for write, so their
+        // contents must be staged through a readback buffer instead of mapped
+        // for reading here (a WRITE_DISCARD map would invalidate the data).
+        const bool cpuReadable = b->desc().memory != MemoryUsage::CpuToGpu;
+        const bool ownMap = cpuReadable && !b->isMapped();
+        void* cpuSrc = cpuReadable ? b->map() : nullptr;
         for (const auto& r : regions) {
             if (r.imageExtent.width == 0 || r.imageExtent.height == 0) continue;
             if (r.imageExtent.depth > 1) continue; // 2D copy path
             if (r.imageOffset.x < 0 || r.imageOffset.y < 0) continue;
             const uint32_t w = r.imageExtent.width;
             const uint32_t h = r.imageExtent.height;
-            // bufferRowLength/bufferImageHeight are in texel elements.
-            const uint64_t rowBytes = (r.bufferRowLength ? r.bufferRowLength : w) * bpp;
-            const uint64_t imgRowBytes = (r.bufferImageHeight ? r.bufferImageHeight : h) * bpp;
-            if (rowBytes < w * bpp || imgRowBytes < h * bpp) continue;
+            // Row stride comes from bufferRowLength, layer stride from
+            // bufferImageHeight (both in texel elements), matching Vulkan's
+            // BufferImageCopy addressing.
+            const uint64_t rowStride = (r.bufferRowLength ? r.bufferRowLength : w) * bpp;
+            const uint64_t layerStride = (r.bufferImageHeight ? r.bufferImageHeight : h) * rowStride;
+            if (rowStride < w * bpp) continue;
             const uint64_t layers = r.layerCount ? r.layerCount : 1;
-            const uint64_t layerBytes = h * imgRowBytes;
-            const uint64_t required = r.bufferOffset + (layers - 1) * layerBytes
-                + (h - 1) * imgRowBytes + w * bpp;
-            if (required > b->size() || required > UINT32_MAX) continue;
+            const uint64_t spanBytes = (layers - 1) * layerStride
+                + (h - 1) * rowStride + w * bpp;
+            const uint64_t required = r.bufferOffset + spanBytes;
+            if (required > b->size() || required > UINT32_MAX || spanBytes > UINT32_MAX) continue;
 
             ComPtr<ID3D11Buffer> tmp;
             D3D11_MAPPED_SUBRESOURCE tms{};
@@ -846,14 +968,15 @@ public:
             if (cpuSrc) {
                 base = static_cast<const BYTE*>(cpuSrc) + r.bufferOffset;
             } else {
-                // GPU-only source: stage the region through a readback buffer.
+                // GPU-only or DYNAMIC source: stage the region bytes through a
+                // readback buffer (the copy length excludes bufferOffset).
                 D3D11_BUFFER_DESC tbd{};
-                tbd.ByteWidth = static_cast<UINT>(required);
+                tbd.ByteWidth = static_cast<UINT>(spanBytes);
                 tbd.Usage = D3D11_USAGE_STAGING;
                 tbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 if (FAILED(device_->CreateBuffer(&tbd, nullptr, &tmp))) continue;
                 D3D11_BOX copyBox{ static_cast<UINT>(b->placement().offset + r.bufferOffset), 0, 0,
-                                   static_cast<UINT>(b->placement().offset + r.bufferOffset + required), 1, 1 };
+                                   static_cast<UINT>(b->placement().offset + r.bufferOffset + spanBytes), 1, 1 };
                 ctx_->CopySubresourceRegion(tmp.Get(), 0, 0, 0, 0, b->resource(), 0, &copyBox);
                 if (FAILED(ctx_->Map(tmp.Get(), 0, D3D11_MAP_READ, 0, &tms))) continue;
                 base = static_cast<const BYTE*>(tms.pData);
@@ -864,10 +987,16 @@ public:
                 if (!createStagingTexture(device_.Get(), w, h, td.format, true, staging)) continue;
                 D3D11_MAPPED_SUBRESOURCE ms{};
                 if (FAILED(ctx_->Map(staging.Get(), 0, D3D11_MAP_WRITE, 0, &ms))) continue;
-                const BYTE* rowSrc = base + layer * layerBytes;
-                for (uint32_t y = 0; y < h; ++y)
-                    memcpy(static_cast<BYTE*>(ms.pData) + y * w * bpp,
-                           rowSrc + y * imgRowBytes, w * bpp);
+                const BYTE* layerSrc = base + layer * layerStride;
+                // Mapped staging rows use ms.RowPitch, which may exceed the
+                // tightly packed row size.
+                const BYTE* srcRow = layerSrc;
+                BYTE* dstRow = static_cast<BYTE*>(ms.pData);
+                for (uint32_t y = 0; y < h; ++y) {
+                    memcpy(dstRow, srcRow, w * bpp);
+                    srcRow += rowStride;
+                    dstRow += ms.RowPitch;
+                }
                 ctx_->Unmap(staging.Get(), 0);
 
                 D3D11_BOX dstBox{ 0, 0, 0, w, h, 1 };
@@ -882,8 +1011,8 @@ public:
         if (ownMap) b->unmap();
     }
     void copyImageToBuffer(ITexture* src, ImageLayout, IBuffer* dst, std::span<const BufferImageCopy> regions) noexcept override {
-        std::vector<BufferImageCopy> owned(regions.begin(), regions.end());
-        deferred_.push_back([this, src, dst, owned]() { doCopyImageToBuffer(src, dst, owned); });
+        // Executed in call order on the immediate context (see copyBufferToImage).
+        doCopyImageToBuffer(src, dst, regions);
     }
     void doCopyImageToBuffer(ITexture* src, IBuffer* dst, std::span<const BufferImageCopy> regions) noexcept {
         auto* t = static_cast<D3D11Texture*>(src);
@@ -893,8 +1022,10 @@ public:
         // back through a staging TEXTURE and copy rows into the buffer.
         const auto& td = t->desc();
         const uint64_t bpp = d3d11FormatSize(td.format);
-        const bool ownMap = !b->isMapped();
-        void* dstPtr = b->map();
+        // The destination (GpuToCpu) buffer is READ-mapped for the caller, so
+        // fill it through a write mapping, then release it for READ maps.
+        if (b->isMapped()) b->unmap();
+        void* dstPtr = b->mapForWrite();
         if (!dstPtr) return; // destination must be CPU-visible
         BYTE* base = static_cast<BYTE*>(dstPtr);
         for (const auto& r : regions) {
@@ -903,31 +1034,40 @@ public:
             if (r.imageOffset.x < 0 || r.imageOffset.y < 0) continue;
             const uint32_t w = r.imageExtent.width;
             const uint32_t h = r.imageExtent.height;
-            const uint64_t rowBytes = (r.bufferRowLength ? r.bufferRowLength : w) * bpp;
-            const uint64_t imgRowBytes = (r.bufferImageHeight ? r.bufferImageHeight : h) * bpp;
-            if (rowBytes < w * bpp || imgRowBytes < h * bpp) continue;
+            // Row stride from bufferRowLength, layer stride from
+            // bufferImageHeight (see doCopyBufferToImage).
+            const uint64_t rowStride = (r.bufferRowLength ? r.bufferRowLength : w) * bpp;
+            const uint64_t layerStride = (r.bufferImageHeight ? r.bufferImageHeight : h) * rowStride;
+            if (rowStride < w * bpp) continue;
             const uint64_t layers = r.layerCount ? r.layerCount : 1;
-            const uint64_t layerBytes = h * imgRowBytes;
-            const uint64_t required = r.bufferOffset + (layers - 1) * layerBytes
-                + (h - 1) * imgRowBytes + w * bpp;
+            const uint64_t required = r.bufferOffset + (layers - 1) * layerStride
+                + (h - 1) * rowStride + w * bpp;
             if (required > b->size()) continue;
 
             for (uint32_t layer = 0; layer < layers; ++layer) {
                 ComPtr<ID3D11Texture2D> staging;
                 if (!createStagingTexture(device_.Get(), w, h, td.format, false, staging)) continue;
+                // Box right/bottom are absolute coordinates: image offset plus extent.
                 D3D11_BOX srcBox{ static_cast<UINT>(r.imageOffset.x), static_cast<UINT>(r.imageOffset.y), 0,
-                                  w, h, 1 };
+                                  static_cast<UINT>(r.imageOffset.x + w),
+                                  static_cast<UINT>(r.imageOffset.y + h), 1 };
                 const UINT sub = subresourceOf(td, r.mipLevel, r.baseArrayLayer + layer);
                 ctx_->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, t->tex(), sub, &srcBox);
                 D3D11_MAPPED_SUBRESOURCE ms{};
                 if (FAILED(ctx_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) continue;
-                BYTE* out = base + r.bufferOffset + layer * layerBytes;
-                for (uint32_t y = 0; y < h; ++y)
-                    memcpy(out + y * imgRowBytes, static_cast<const BYTE*>(ms.pData) + y * w * bpp, w * bpp);
+                BYTE* out = base + r.bufferOffset + layer * layerStride;
+                // Staging rows use ms.RowPitch (see doCopyBufferToImage).
+                const BYTE* srcRow = static_cast<const BYTE*>(ms.pData);
+                BYTE* dstRow = out;
+                for (uint32_t y = 0; y < h; ++y) {
+                    memcpy(dstRow, srcRow, w * bpp);
+                    srcRow += ms.RowPitch;
+                    dstRow += rowStride;
+                }
                 ctx_->Unmap(staging.Get(), 0);
             }
         }
-        if (ownMap) b->unmap();
+        b->unmap();
     }
     void pipelineBarrier(std::span<const TextureBarrier>, std::span<const BufferBarrier>) noexcept override {}
     void writeTimestamp(IQueryPool*, uint32_t) noexcept override {}
@@ -935,12 +1075,12 @@ public:
     void executeCmds(std::span<ICommandBuffer* const>) noexcept override {}
     void* nativeHandle() const noexcept override { return (void*)ctx_; }
 private:
-    std::vector<std::function<void()>> deferred_;
     enum class BindStage { VS, PS, CS };
     enum class BindKind { Buffer, Texture, Sampler };
 
     struct BoundSlot {
         IPipeline* pipeline = nullptr;
+        uint32_t set = 0; // bind-group set the slot came from
         BindStage stage = BindStage::VS;
         uint32_t reg = 0;
         DescriptorType type = DescriptorType::UniformBuffer;
@@ -1021,6 +1161,11 @@ public:
                  "D3D11 constant buffers are limited to 64KB"); // D3D11 constant buffers max 64KB
             return unexpected(Error::InvalidArgument);
         }
+        if (desc.usage.has(BufferUsage::Indirect) && desc.memory == MemoryUsage::GpuToCpu) {
+            fail(Error::NotSupported, "createBuffer",
+                 "readback memory cannot hold indirect arguments");
+            return unexpected(Error::NotSupported);
+        }
         const bool uniform = desc.usage.has(BufferUsage::Uniform);
         const bool indirect = desc.usage.has(BufferUsage::Indirect);
         const uint32_t type = uniform
@@ -1039,9 +1184,10 @@ public:
         mem::SubAllocation placement{};
         bool placed = false;
         // D3D11 indirect argument buffers need
-        // D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS; allocate them dedicated with
-        // that misc flag so Draw/DispatchIndirect actually executes.
-        if (indirect && desc.memory == MemoryUsage::GpuOnly) {
+        // D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, whatever memory they live in;
+        // allocate them dedicated with that misc flag so Draw/DispatchIndirect
+        // actually executes.
+        if (indirect && desc.memory != MemoryUsage::GpuToCpu) {
             void* heap = m->createDedicatedEx(desc.size, type,
                 D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
             if (heap) {
@@ -1083,13 +1229,20 @@ public:
         if (desc.initialData && resource) {
             if (desc.memory == MemoryUsage::GpuOnly || type == 3) {
                 // GPU-only (or a dedicated GPU-only constant buffer): no CPU
-                // mapping, so upload through UpdateSubresource.
-                D3D11_BOX box{ (UINT)placement.offset, 0, 0,
-                               (UINT)(placement.offset + desc.size), 1, 1 };
-                ctx_->UpdateSubresource(resource.Get(), 0, &box, desc.initialData, 0, 0);
+                // mapping, so upload through UpdateSubresource. Constant
+                // buffers do not take a destination box.
+                if (type == 3) {
+                    ctx_->UpdateSubresource(resource.Get(), 0, nullptr, desc.initialData, 0, 0);
+                } else {
+                    D3D11_BOX box{ (UINT)placement.offset, 0, 0,
+                                   (UINT)(placement.offset + desc.size), 1, 1 };
+                    ctx_->UpdateSubresource(resource.Get(), 0, &box, desc.initialData, 0, 0);
+                }
             } else {
+                // DYNAMIC resources (type 1 upload / type 4 writable constant
+                // buffer) take WRITE_DISCARD on their first map.
                 D3D11_MAPPED_SUBRESOURCE ms{};
-                if (SUCCEEDED(ctx_->Map(resource.Get(), 0, D3D11_MAP_WRITE, 0, &ms))) {
+                if (SUCCEEDED(ctx_->Map(resource.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
                     memcpy(ms.pData, desc.initialData, desc.size);
                     ctx_->Unmap(resource.Get(), 0);
                 }
@@ -1149,11 +1302,20 @@ public:
         const bool depth = isDepthFormat(td.format);
 
         ComPtr<ID3D11ShaderResourceView> srv;
-        if (!msaa) {
+        {
             D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
             srvd.Format = toDxgi(viewFormat);
-            srvd.ViewDimension = array ? D3D11_SRV_DIMENSION_TEXTURE2DARRAY : D3D11_SRV_DIMENSION_TEXTURE2D;
-            if (array) {
+            // MSAA textures need the TEXTURE2DMS(-ARRAY) view dimensions.
+            srvd.ViewDimension = msaa ? (array ? D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY
+                                               : D3D11_SRV_DIMENSION_TEXTURE2DMS)
+                      : array  ? D3D11_SRV_DIMENSION_TEXTURE2DARRAY
+                               : D3D11_SRV_DIMENSION_TEXTURE2D;
+            if (msaa) {
+                if (array) {
+                    srvd.Texture2DMSArray.FirstArraySlice = baseLayer;
+                    srvd.Texture2DMSArray.ArraySize = layerCount;
+                }
+            } else if (array) {
                 srvd.Texture2DArray.MipLevels = mipCount;
                 srvd.Texture2DArray.MostDetailedMip = baseMip;
                 srvd.Texture2DArray.FirstArraySlice = baseLayer;
@@ -1162,7 +1324,7 @@ public:
                 srvd.Texture2D.MipLevels = mipCount;
                 srvd.Texture2D.MostDetailedMip = baseMip;
             }
-            // MSAA textures cannot be sampled; depth SRVs are DX11.1-only.
+            // Depth SRVs are DX11.1-only: tolerate their absence.
             if (FAILED(device_->CreateShaderResourceView(t->tex(), &srvd, &srv)) && !depth)
                 return unexpected(Error::OutOfMemory);
         }
@@ -1171,8 +1333,16 @@ public:
         if (!depth) {
             D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
             rtvd.Format = toDxgi(td.format);
-            rtvd.ViewDimension = array ? D3D11_RTV_DIMENSION_TEXTURE2DARRAY : D3D11_RTV_DIMENSION_TEXTURE2D;
-            if (array) {
+            rtvd.ViewDimension = msaa ? (array ? D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY
+                                               : D3D11_RTV_DIMENSION_TEXTURE2DMS)
+                      : array  ? D3D11_RTV_DIMENSION_TEXTURE2DARRAY
+                               : D3D11_RTV_DIMENSION_TEXTURE2D;
+            if (msaa) {
+                if (array) {
+                    rtvd.Texture2DMSArray.FirstArraySlice = baseLayer;
+                    rtvd.Texture2DMSArray.ArraySize = layerCount;
+                }
+            } else if (array) {
                 D3D11_TEX2D_ARRAY_RTV a{};
                 a.MipSlice = baseMip;
                 a.FirstArraySlice = baseLayer;
@@ -1188,8 +1358,16 @@ public:
         if (depth) {
             D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
             dsvd.Format = toDxgi(td.format);
-            dsvd.ViewDimension = array ? D3D11_DSV_DIMENSION_TEXTURE2DARRAY : D3D11_DSV_DIMENSION_TEXTURE2D;
-            if (array) {
+            dsvd.ViewDimension = msaa ? (array ? D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY
+                                               : D3D11_DSV_DIMENSION_TEXTURE2DMS)
+                      : array  ? D3D11_DSV_DIMENSION_TEXTURE2DARRAY
+                               : D3D11_DSV_DIMENSION_TEXTURE2D;
+            if (msaa) {
+                if (array) {
+                    dsvd.Texture2DMSArray.FirstArraySlice = baseLayer;
+                    dsvd.Texture2DMSArray.ArraySize = layerCount;
+                }
+            } else if (array) {
                 D3D11_TEX2D_ARRAY_DSV a{};
                 a.MipSlice = baseMip;
                 a.FirstArraySlice = baseLayer;
@@ -1435,9 +1613,10 @@ public:
         ComPtr<ID3D11RasterizerState> rs;
         if (FAILED(device_->CreateRasterizerState(&rd, &rs))) return unexpected(Error::OutOfMemory);
 
-        // Blend state per color attachment.
+        // Blend state per color attachment. Independent blending is always
+        // enabled so per-target blend/write-mask settings are honored.
         D3D11_BLEND_DESC bd{};
-        bd.IndependentBlendEnable = FALSE;
+        bd.IndependentBlendEnable = TRUE;
         bd.AlphaToCoverageEnable = FALSE;
         for (size_t i = 0; i < 8; ++i) {
             auto& rt = bd.RenderTarget[i];
@@ -1537,6 +1716,7 @@ public:
         HRESULT hr = factory->CreateSwapChainForHwnd(device_.Get(), (HWND)desc.windowHandle, &scd, nullptr, nullptr, &sc);
         if (FAILED(hr)) return unexpected(Error::OutOfMemory);
         auto scPtr = std::make_shared<D3D11Swapchain>(sc, desc.size.width, desc.size.height, desc.format, scd.BufferCount);
+        if (!scPtr->valid()) return unexpected(Error::OutOfMemory); // incomplete back-buffer set
         return Expected<SwapchainPtr>(std::static_pointer_cast<ISwapchain>(scPtr));
     }
     Expected<AccelerationStructurePtr> createAccelerationStructure(const BLASDesc&) override { return unexpected(Error::NotSupported); }

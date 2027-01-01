@@ -41,8 +41,13 @@
 - **D3D11**：`D3D11Device` 成员析构顺序（`memOwned_` 必须先于 `allocator_` 声明，否则设备析构时 suballocator 对已释放的内存 facade 调 `destroyHeap`，use-after-free 崩溃）。
 - **D3D11**：type 4（CPU 可写常量缓冲）使用 `D3D11_USAGE_DYNAMIC`——原实现落到 `DEFAULT + CPU_ACCESS_WRITE` 非法组合，`CreateBuffer` 必然失败，`FrameAllocator` 因此无法建块。
 - **D3D11**：动态缓冲首次 `Map` 使用 `WRITE_DISCARD`（`WRITE_NO_OVERWRITE` 首映射非法，动态常量缓冲还需 11.1 特性）。
-- **D3D11**：buffer UAV/SRV 视图携带子分配偏移（`FirstElement = placement.offset / 4`）；GpuOnly Storage 保持专用分配（同块资源同时绑两个 UAV 会被运行时去重，破坏 compute 读/写模式）。
+- **D3D11**：buffer UAV/SRV 视图携带子分配偏移与 bind-group 条目偏移（`FirstElement`，按偏移缓存）；GpuOnly Storage 保持专用分配（同块资源同时绑两个 UAV 会被运行时去重，破坏 compute 读/写模式）。
 - **D3D11**：`copyImageToBuffer` 走 staging 纹理 + Map（D3D11 无 D3D12 式纹理→缓冲 GPU 拷贝，直接 `CopySubresourceRegion` 被运行时静默丢弃）；`D3D11CommandBuffer` 持有 device 指针（原先恒空导致图像拷贝全部静默跳过）；`endRenderPass` 解绑 RTV/DSV。
+- **D3D11**：图像拷贝全面对齐拷贝语义（Sourcery 审查 30 项）：拷贝即时按调用顺序执行（移除 `end()` 延迟，消除乱序）；DYNAMIC 源经 readback 暂存读取（WRITE_DISCARD 映射会毁掉源数据）；readback 填充经 `mapForWrite`（GpuToCpu 缓冲 READ 映射只读）；staging 行距使用映射 `RowPitch`；行/层步距分离（`bufferRowLength`/`bufferImageHeight`，与 Vulkan `BufferImageCopy` 一致）；staging 暂存尺寸扣除 `bufferOffset`；`subresourceOf` 修正为 `mip + layer * mipLevels`；拷贝盒 right/bottom 使用绝对坐标；DYNAMIC 初始数据用 `WRITE_DISCARD`、常量缓冲 `UpdateSubresource` 不带 box。
+- **D3D11**：管线状态补全——独立混合（`IndependentBlendEnable`）、MSAA 纹理视图维度（`TEXTURE2DMS/-ARRAY` 的 RTV/DSV/SRV）、adjacency/patch 拓扑映射。
+- **D3D11**：命令缓冲——管线切换先解绑旧槽位（防陈旧寄存器绑定）、bind group 槽位按 set 跟踪（多组互不覆盖）、顶点缓冲 null 槽位占位（后续槽位不再错位）、render pass 按当前 subpass `colorAttachments` 顺序绑定 RTV、clear colors 按颜色附件索引消费。
+- **D3D11**：swapchain——构造失败检测（缺 buffer/RTV 即失败）、`ResizeBuffers` 前释放全部 back-buffer 引用、acquire 轮转发号 + present 校验、互斥锁串行化 acquire/present/resize/图像访问。
+- **D3D11**：`D3DBuffer::adopt`（defrag 迁移）失效缓存的 SRV/UAV；DXBC 顶点输入反射区分 `SINT32`；`toDxgi`/`d3d11FormatSize` 全格式对齐（R8/RG8 家族、RGB32 家族、`D32FloatS8Uint` = 8 字节、`RGB10A2` 等）；GpuToCpu indirect 缓冲显式拒绝。
 - **D3D11**：光栅化状态按管线描述创建（原先用驱动默认状态：cull back + CW front，CCW 三角形被整体剔除成黑屏）。
 - **D3D11**：`d3d11FormatSize` RG8 修正为 2 字节；`createBuffer` 拒绝路径补 `fail()` 日志（与 Vulkan 对齐）。
 - **Android**：`MainActivity` 加载 JNI 桥库 `aether_lumina_rhi_example`（原先只加载核心库，JNI 调用必抛 `UnsatisfiedLinkError`）。

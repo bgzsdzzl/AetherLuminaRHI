@@ -78,13 +78,15 @@ void* D3D11Memory::createHeapEx(uint64_t size, uint32_t type, UINT misc) {
     } else {
         // Note: D3D11 has no COPY_SOURCE/COPY_DEST bind flags (unlike D3D12);
         // STAGING blocks must keep BindFlags == 0 or CreateBuffer fails.
+        // READBACK (type 2) allows both READ and WRITE so image readback can
+        // fill the buffer CPU-side before the caller maps it for READ.
         bindFlags = type == 2 ? (D3D11_BIND_FLAG)0
             : (D3D11_BIND_FLAG)(D3D11_BIND_VERTEX_BUFFER |
                                D3D11_BIND_INDEX_BUFFER |
                                D3D11_BIND_SHADER_RESOURCE |
                                D3D11_BIND_UNORDERED_ACCESS);
         cpuAccess = type == 1 ? D3D11_CPU_ACCESS_WRITE
-                     : type == 2 ? D3D11_CPU_ACCESS_READ
+                     : type == 2 ? (D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE)
                                  : 0;
     }
     const UINT byteWidth = (type == 3 || type == 4)
@@ -154,6 +156,28 @@ void* D3D11Memory::map(const mem::SubAllocation& allocation) {
         if (block->type == 1 || block->type == 4) mapType = D3D11_MAP_WRITE_DISCARD;
         if (!context_ || FAILED(context_->Map(block->buffer.Get(), 0, mapType, 0, &ms))) return nullptr;
         block->mappedBase = ms.pData;
+        block->mappedWrite = (mapType != D3D11_MAP_READ);
+    }
+    ++block->mapCount;
+    return static_cast<char*>(block->mappedBase) + static_cast<uintptr_t>(allocation.offset);
+}
+
+void* D3D11Memory::mapForWrite(const mem::SubAllocation& allocation) {
+    if (!allocation.heap) return nullptr;
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = blocks_.find(allocation.heap);
+    if (it == blocks_.end()) return nullptr;
+    Block* block = it->second.get();
+    if (block->type == 0 || block->type == 3) return nullptr; // GPU-only blocks
+    if (block->mapCount == 0) {
+        D3D11_MAPPED_SUBRESOURCE ms{};
+        // DYNAMIC resources take WRITE_DISCARD (renames for GPU safety);
+        // STAGING resources take a plain WRITE (WRITE_DISCARD is DYNAMIC-only).
+        const D3D11_MAP mapType = (block->type == 1 || block->type == 4)
+            ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE;
+        if (!context_ || FAILED(context_->Map(block->buffer.Get(), 0, mapType, 0, &ms))) return nullptr;
+        block->mappedBase = ms.pData;
+        block->mappedWrite = true;
     }
     ++block->mapCount;
     return static_cast<char*>(block->mappedBase) + static_cast<uintptr_t>(allocation.offset);
