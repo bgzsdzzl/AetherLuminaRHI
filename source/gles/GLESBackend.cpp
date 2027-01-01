@@ -93,6 +93,7 @@ static constexpr GLenum GL_MAP_READ_BIT = 0x0001;
 static constexpr GLenum GL_MAP_WRITE_BIT = 0x0002;
 static constexpr GLenum GL_MAP_UNSYNCHRONIZED_BIT = 0x0020;
 static constexpr GLenum GL_ARRAY_BUFFER = 0x8892;
+static constexpr GLenum GL_ARRAY_BUFFER_BINDING = 0x8894;
 static constexpr GLenum ELEMENT_ARRAY_BUFFER = 0x8893;
 static constexpr GLenum UNIFORM_BUFFER = 0x8A11;
 static constexpr GLenum SHADER_STORAGE_BUFFER = 0x90D2;
@@ -107,6 +108,11 @@ static constexpr GLenum INFO_LOG_LENGTH = 0x8B84;
 static constexpr GLenum FRAMEBUFFER = 0x8D40;
 static constexpr GLenum RENDERBUFFER = 0x8D41;
 static constexpr GLenum COLOR_ATTACHMENT0 = 0x8CE0;
+static constexpr GLenum FRAMEBUFFER_BINDING = 0x8CA6;
+static constexpr GLenum FRAMEBUFFER_COMPLETE = 0x8CD5;
+static constexpr GLenum GL_RGBA = 0x1908;
+static constexpr GLenum GL_UNPACK_ALIGNMENT = 0x0CF5;
+static constexpr GLenum GL_PACK_ALIGNMENT = 0x0D05;
 static constexpr GLenum DEPTH_ATTACHMENT = 0x8D00;
 static constexpr GLenum STENCIL_ATTACHMENT = 0x8D20;
 static constexpr GLenum DEPTH_STENCIL_ATTACHMENT = 0x821A;
@@ -248,6 +254,10 @@ typedef void   (*GLESProcGenTextures)(GLsizei, GLuint*);
 typedef void   (*GLESProcBindTexture)(GLenum, GLuint);
 typedef void   (*GLESProcTexStorage2D)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
 typedef void   (*GLESProcTexImage2D)(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
+typedef void   (*GLESProcTexSubImage2D)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*);
+typedef void   (*GLESProcReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+typedef void   (*GLESProcPixelStorei)(GLenum, GLint);
+typedef GLenum (*GLESProcGetError)(void);
 typedef void   (*GLESProcDeleteTextures)(GLsizei, const GLuint*);
 typedef void   (*GLESProcTexParameteri)(GLenum, GLenum, GLint);
 typedef void   (*GLESProcGenFramebuffers)(GLsizei, GLuint*);
@@ -411,6 +421,10 @@ static GLESProcGenTextures              gles_GenTextures = nullptr;
 static GLESProcBindTexture              gles_BindTexture = nullptr;
 static GLESProcTexStorage2D             gles_TexStorage2D = nullptr;
 static GLESProcTexImage2D               gles_TexImage2D = nullptr;
+static GLESProcTexSubImage2D            gles_TexSubImage2D = nullptr;
+static GLESProcReadPixels               gles_ReadPixels = nullptr;
+static GLESProcPixelStorei              gles_PixelStorei = nullptr;
+static GLESProcGetError                 gles_GetError = nullptr;
 static GLESProcDeleteTextures           gles_DeleteTextures = nullptr;
 static GLESProcTexParameteri            gles_TexParameteri = nullptr;
 static GLESProcGenFramebuffers          gles_GenFramebuffers = nullptr;
@@ -503,6 +517,10 @@ static bool loadGlesProcs() noexcept {
     RHI_GLES_LOAD(void, BindTexture, (GLenum, GLuint));
     RHI_GLES_LOAD(void, TexStorage2D, (GLenum, GLsizei, GLenum, GLsizei, GLsizei));
     RHI_GLES_LOAD(void, TexImage2D, (GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*));
+    RHI_GLES_LOAD(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*));
+    RHI_GLES_LOAD(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*));
+    RHI_GLES_LOAD(void, PixelStorei, (GLenum, GLint));
+    RHI_GLES_LOAD(GLenum, GetError, (void));
     RHI_GLES_LOAD(void, DeleteTextures, (GLsizei, const GLuint*));
     RHI_GLES_LOAD(void, TexParameteri, (GLenum, GLenum, GLint));
     RHI_GLES_LOAD(void, GenFramebuffers, (GLsizei, GLuint*));
@@ -665,7 +683,11 @@ public:
         : desc_(desc), buffer_(buffer), state_(std::move(state)),
           placement_(std::move(placement)) {}
     ~GLESBuffer() override {
-        if (mapped_) gles_UnmapBuffer(GL_ARRAY_BUFFER);
+        if (mapped_) {
+            // Unmapping requires the same target binding the map used.
+            gles_BindBuffer(GL_ARRAY_BUFFER, buffer_);
+            gles_UnmapBuffer(GL_ARRAY_BUFFER);
+        }
         if (buffer_) gles_DeleteBuffers(1, &buffer_);
         if (state_ && placement_.heap && state_->allocator) {
             state_->allocator->free(placement_);
@@ -676,15 +698,28 @@ public:
     void* map() noexcept override {
         if (!buffer_) return nullptr;
         if (!mapped_) {
-            mapped_ = gles_MapBufferRange(GL_ARRAY_BUFFER, 0, (GLsizeiptr)desc_.size,
-                                          GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+            // MapBufferRange acts on whatever is bound to the target: bind the
+            // buffer itself and restore the previous binding afterwards so a
+            // stray mapping never rebinds vertex data behind the caller's back.
+            GLint previous = 0;
+            gles_GetIntegerv(GL_ARRAY_BUFFER_BINDING, &previous);
+            gles_BindBuffer(GL_ARRAY_BUFFER, buffer_);
+            // READ maps must synchronize: UNSYNCHRONIZED would race in-flight
+            // writes and hand back torn contents.
+            const GLbitfield flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT;
+            mapped_ = gles_MapBufferRange(GL_ARRAY_BUFFER, 0, (GLsizeiptr)desc_.size, flags);
+            gles_BindBuffer(GL_ARRAY_BUFFER, (GLuint)previous);
             if (!mapped_) return nullptr;
         }
         return mapped_;
     }
     void unmap() noexcept override {
         if (mapped_) {
+            GLint previous = 0;
+            gles_GetIntegerv(GL_ARRAY_BUFFER_BINDING, &previous);
+            gles_BindBuffer(GL_ARRAY_BUFFER, buffer_);
             gles_UnmapBuffer(GL_ARRAY_BUFFER);
+            gles_BindBuffer(GL_ARRAY_BUFFER, (GLuint)previous);
             mapped_ = nullptr;
         }
     }
@@ -965,18 +1000,96 @@ public:
         auto* s = static_cast<GLESBuffer*>(src);
         auto* d = static_cast<GLESBuffer*>(dst);
         if (!s || !d) return;
-        void* sp = s->map();
-        void* dp = d->map();
+        void* sp = nullptr;
+        void* dp = nullptr;
+        // Validate every region against both logical sizes first: a bad range
+        // must not partially copy through host memory.
+        bool valid = true;
+        for (auto& r : regions) {
+            if (r.size == 0) continue;
+            if (r.srcOffset > s->size() || r.size > s->size() - r.srcOffset) { valid = false; break; }
+            if (r.dstOffset > d->size() || r.size > d->size() - r.dstOffset) { valid = false; break; }
+        }
+        if (!valid) return;
+        sp = s->map();
+        dp = d->map();
         if (sp && dp) {
             for (auto& r : regions) {
                 std::memcpy((char*)dp + r.dstOffset, (const char*)sp + r.srcOffset, (size_t)r.size);
             }
-            s->unmap();
-            d->unmap();
         }
+        if (dp) d->unmap();
+        if (sp) s->unmap();
     }
-    void copyBufferToImage(IBuffer*, ITexture*, ImageLayout, std::span<const BufferImageCopy>) noexcept override {}
-    void copyImageToBuffer(ITexture*, ImageLayout, IBuffer*, std::span<const BufferImageCopy>) noexcept override {}
+    void copyBufferToImage(IBuffer* src, ITexture* dst, ImageLayout,
+                           std::span<const BufferImageCopy> regions) noexcept override {
+        auto* b = static_cast<GLESBuffer*>(src);
+        auto* t = static_cast<GLESTexture*>(dst);
+        if (!b || !t || !gles_TexSubImage2D || !gles_PixelStorei) return;
+        void* host = b->map();
+        if (!host) return;
+        // Uploads go straight through TexSubImage2D with tightly packed rows.
+        gles_PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (const auto& r : regions) {
+            if (r.imageExtent.width == 0 || r.imageExtent.height == 0) continue;
+            if (r.mipLevel >= t->desc().mipLevels) continue;
+            const uint32_t w = r.imageExtent.width;
+            const uint32_t h = r.imageExtent.height;
+            // Only full-width regions map onto GLES 2D uploads today.
+            if (r.bufferRowLength && r.bufferRowLength != w) continue;
+            if (r.imageOffset.x != 0 || r.imageOffset.y != 0) continue;
+            const void* data = static_cast<const char*>(host) + r.bufferOffset;
+            gles_BindTexture(TEXTURE_2D, t->texture());
+            gles_TexSubImage2D(TEXTURE_2D, (GLint)r.mipLevel, (GLint)r.imageOffset.x,
+                               (GLint)r.imageOffset.y, (GLsizei)w, (GLsizei)h,
+                               GL_RGBA, GL_UNSIGNED_BYTE, data);
+        }
+        gles_PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        b->unmap();
+    }
+    void copyImageToBuffer(ITexture* src, ImageLayout, IBuffer* dst,
+                           std::span<const BufferImageCopy> regions) noexcept override {
+        auto* t = static_cast<GLESTexture*>(src);
+        auto* b = static_cast<GLESBuffer*>(dst);
+        if (!t || !b || !gles_GenFramebuffers || !gles_FramebufferTexture2D ||
+            !gles_BindFramebuffer || !gles_ReadPixels || !gles_DeleteFramebuffers ||
+            !gles_CheckFramebufferStatus || !gles_PixelStorei) return;
+        // GLES has no direct texture-to-buffer copy: attach the mip to a
+        // temporary FBO and ReadPixels into the host mapping.
+        void* host = b->map();
+        if (!host) return;
+        for (const auto& r : regions) {
+            if (r.imageExtent.width == 0 || r.imageExtent.height == 0) continue;
+            if (r.mipLevel >= t->desc().mipLevels) continue;
+            if (r.bufferRowLength && r.bufferRowLength != r.imageExtent.width) continue;
+            if (r.imageOffset.x != 0 || r.imageOffset.y != 0) continue;
+            if (r.layerCount > 1) continue;
+            const uint32_t w = r.imageExtent.width;
+            const uint32_t h = r.imageExtent.height;
+            GLuint fbo = 0;
+            gles_GenFramebuffers(1, &fbo);
+            if (!fbo) continue;
+            GLint previousFbo = 0;
+            gles_GetIntegerv(FRAMEBUFFER_BINDING, &previousFbo);
+            gles_BindFramebuffer(FRAMEBUFFER, fbo);
+            gles_FramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0,
+                                      TEXTURE_2D, t->texture(), (GLint)r.mipLevel);
+            if (gles_CheckFramebufferStatus(FRAMEBUFFER) != FRAMEBUFFER_COMPLETE) {
+                gles_BindFramebuffer(FRAMEBUFFER, (GLuint)previousFbo);
+                gles_DeleteFramebuffers(1, &fbo);
+                continue;
+            }
+            gles_PixelStorei(GL_PACK_ALIGNMENT, 1);
+            // Reading GL_RGBA/UNSIGNED_BYTE from an RGBA8 attachment is the
+            // one combination every GLES 3 implementation supports.
+            gles_ReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE,
+                            static_cast<char*>(host) + r.bufferOffset);
+            gles_PixelStorei(GL_PACK_ALIGNMENT, 4);
+            gles_BindFramebuffer(FRAMEBUFFER, (GLuint)previousFbo);
+            gles_DeleteFramebuffers(1, &fbo);
+        }
+        b->unmap();
+    }
     void pipelineBarrier(std::span<const TextureBarrier>, std::span<const BufferBarrier>) noexcept override {}
     void writeTimestamp(IQueryPool* pool, uint32_t queryIndex) noexcept override {
         if (!pool || !gles_QueryCounter) return;

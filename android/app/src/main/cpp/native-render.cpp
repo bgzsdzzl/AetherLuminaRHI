@@ -3,6 +3,7 @@
 // A real app would additionally create an EGL window surface from the Activity's
 // Surface and issue draw/dispatch calls through the RHI command buffer.
 #include <jni.h>
+#include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 

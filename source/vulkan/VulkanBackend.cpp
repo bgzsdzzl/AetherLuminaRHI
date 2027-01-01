@@ -958,6 +958,8 @@ public:
         std::vector<const char*> enabledExtensions = {VK_KHR_SURFACE_EXTENSION_NAME};
 #if defined(_WIN32)
         enabledExtensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
+#elif defined(__ANDROID__)
+        enabledExtensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__)
         enabledExtensions.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
 #endif
@@ -1730,6 +1732,12 @@ public:
             fail(Error::OutOfMemory, "createSwapchain", "vkCreateWin32SurfaceKHR failed");
             return unexpected(lastError_);
         }
+#elif defined(__ANDROID__)
+        (void)desc;
+        // Android presents through the GLES backend; the Vulkan swapchain path
+        // needs an ANativeWindow round trip that the example does not use yet.
+        fail(Error::NotSupported, "createSwapchain", "use the GLES backend on Android");
+        return unexpected(lastError_);
 #elif defined(__linux__)
         if (!desc.windowHandle || !desc.nativeWindow) {
             fail(Error::InvalidArgument, "createSwapchain", "missing window handle or native window");
