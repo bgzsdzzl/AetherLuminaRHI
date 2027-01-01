@@ -23,13 +23,27 @@ tmp_work="$(mktemp)"
 tmp_staged="$(mktemp)"
 # 捕获固定的索引快照（NUL 化，路径不转义），避免并发暂存与引号转义绕过。
 declare -A staged_sha_map
+# bash re-evaluates associative-array subscripts, so a staged path containing
+# command-substitution syntax would execute inside this CI shell (which holds
+# GH_TOKEN). Reject such paths outright: they are never legitimate.
+unsafe_path() {
+    case "$1" in
+        *'$('*|*'`'*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 while IFS= read -r -d '' rec; do
     rest="${rec#* }"
     sha="${rest%% *}"
     path="${rest#*$'\t'}"
+    if unsafe_path "$path"; then fail "unsafe staged path: $path"; fi
     staged_sha_map["$path"]="$sha"
 done < <(git ls-files --stage -z)
-staged_sha_for() { local p="$1"; printf '%s' "${staged_sha_map[$p]:-}"; }
+staged_sha_for() {
+    local p="$1"
+    if unsafe_path "$p"; then fail "unsafe staged path: $p"; fi
+    printf '%s' "${staged_sha_map[$p]:-}"
+}
 
 # 捕获固定的索引快照，避免并发暂存导致检查绕过。
 

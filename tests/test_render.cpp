@@ -142,11 +142,12 @@ struct Fixture {
     }
 };
 
-// D3D11 is a prototype backend without readback support; strict mode only
-// enforces skips on production backends.
+// Strict mode applies to every backend: a readback that cannot map is a
+// failure, not a tolerated skip (D3D11 supports full readback now).
 static void strictSkipBackend(Backend backend, const char* what,
                               const char* file, int line) {
-    if (backend != Backend::D3D11) rhi_test::checkNotSkipped(what, file, line);
+    (void)backend;
+    rhi_test::checkNotSkipped(what, file, line);
 }
 #define STRICT_SKIP_BACKEND(backend, what) ::strictSkipBackend((backend), (what), __FILE__, __LINE__)
 
@@ -1476,10 +1477,13 @@ void testMemoryStats(Fixture& f) {
 
 // Defragmentation: real relocation on the GPU, contents must survive.
 void testDefragment(Fixture& f) {
+    // Vertex (not Storage) buffers: D3D11 storage buffers are dedicated by API
+    // hazard and never relocate, which would make this test a no-op there.
+    // Vertex buffers are sub-allocated and relocatable on every backend.
     auto makeBuffer = [&](uint32_t size, const void* initialData) {
         BufferDesc b{};
         b.size = size;
-        b.usage = BufferUsage::Storage | BufferUsage::TransferSrc | BufferUsage::TransferDst;
+        b.usage = BufferUsage::Vertex | BufferUsage::TransferSrc | BufferUsage::TransferDst;
         b.memory = MemoryUsage::GpuOnly;
         b.initialData = initialData;
         return f.device->createBuffer(b).valueOr(nullptr);
@@ -1505,13 +1509,11 @@ void testDefragment(Fixture& f) {
                     result.value().movedBuffers, result.value().skipped,
                     static_cast<unsigned long long>(result.value().reclaimedBytes),
                     result.value().releasedBlocks);
-        // CI runners may have different GPU memory layouts; only assert that
-        // defrag completes without error. movedBuffers/reclaimedBytes depend
-        // on the specific driver and heap configuration.
-        if (result.value().movedBuffers > 0) {
-            const MemoryStats after = f.device->memoryStats();
-            CHECK(after.allocatedBytes <= before.allocatedBytes);
-        }
+        // The punched block leaves relocatable ranges: the move count is
+        // deterministic enough (>0) on every backend, including D3D11.
+        CHECK(result.value().movedBuffers > 0);
+        const MemoryStats after = f.device->memoryStats();
+        CHECK(after.allocatedBytes <= before.allocatedBytes);
     }
 
     // Contents of relocated buffers must survive: patterned buffers go through
@@ -1760,6 +1762,11 @@ void testAllocatorAndProfiler(Fixture& f) {
     if (f.device->info().supportsTimestamps) {
         CHECK(profiler.results().size() >= 1);
     }
+    // The CPU scope is recorded unconditionally; verify it exists.
+    bool cpuScopeSeen = false;
+    for (const auto& r : profiler.results())
+        if (r.name == std::string("cpu-work")) { cpuScopeSeen = true; break; }
+    CHECK(cpuScopeSeen);
     std::printf("profiler: %zu CPU scopes recorded\\n", profiler.results().size());
 }
 

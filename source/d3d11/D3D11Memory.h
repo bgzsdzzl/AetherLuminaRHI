@@ -57,6 +57,9 @@ public:
     // used by image readback to fill a GpuToCpu buffer before a READ map.
     void* mapForWrite(const mem::SubAllocation& allocation);
     void unmap(const mem::SubAllocation& allocation);
+    // Shares the device-wide immediate-context lock so Map/Unmap serialize
+    // against command-buffer operations on the same context.
+    void setContextMutex(std::shared_ptr<std::recursive_mutex> m) { ctxMutex_ = std::move(m); }
 
 private:
     struct Block {
@@ -69,6 +72,7 @@ private:
 
     ID3D11Device* device_ = nullptr;
     ID3D11DeviceContext* context_ = nullptr;
+    std::shared_ptr<std::recursive_mutex> ctxMutex_; // device-wide context lock (shared)
     Microsoft::WRL::ComPtr<IDXGIAdapter> adapter_;
     MemoryCapabilities caps_{};
     mutable std::mutex mutex_;

@@ -156,6 +156,10 @@ void* D3D11Memory::map(const mem::SubAllocation& allocation) {
     // DEFAULT blocks are GPU-only; UPLOAD (DYNAMIC) and READBACK (STAGING)
     // are CPU-visible.
     if (block->type == 0 || block->type == 3) return nullptr; // GPU-only blocks
+    // Map/Unmap go through the same immediate context as command buffers:
+    // serialize on the device-wide lock (see D3D11Device::ctxMutex_).
+    std::unique_lock<std::recursive_mutex> ctxLock;
+    if (ctxMutex_) ctxLock = std::unique_lock<std::recursive_mutex>(*ctxMutex_);
     if (block->mapCount == 0) {
         D3D11_MAPPED_SUBRESOURCE ms{};
         D3D11_MAP mapType = D3D11_MAP_READ;
@@ -178,6 +182,9 @@ void* D3D11Memory::mapForWrite(const mem::SubAllocation& allocation) {
     if (it == blocks_.end()) return nullptr;
     Block* block = it->second.get();
     if (block->type == 0 || block->type == 3) return nullptr; // GPU-only blocks
+    // Same device-wide lock as D3D11Memory::map (immediate-context access).
+    std::unique_lock<std::recursive_mutex> ctxLock;
+    if (ctxMutex_) ctxLock = std::unique_lock<std::recursive_mutex>(*ctxMutex_);
     if (block->mapCount == 0) {
         D3D11_MAPPED_SUBRESOURCE ms{};
         // DYNAMIC resources take WRITE_DISCARD (renames for GPU safety);
@@ -199,10 +206,14 @@ void D3D11Memory::unmap(const mem::SubAllocation& allocation) {
     if (it == blocks_.end()) return;
     Block* block = it->second.get();
     if (block->mapCount == 0) return;
+    // Same device-wide lock as map(): Unmap touches the shared context.
+    std::unique_lock<std::recursive_mutex> ctxLock;
+    if (ctxMutex_) ctxLock = std::unique_lock<std::recursive_mutex>(*ctxMutex_);
     --block->mapCount;
     if (block->mapCount == 0) {
         if (context_ && block->buffer) context_->Unmap(block->buffer.Get(), 0);
         block->mappedBase = nullptr;
+        block->mappedWrite = false;
     }
 }
 
