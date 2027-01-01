@@ -25,7 +25,7 @@
 ## [Unreleased]
 
 ### 新增
-- **D3D11 后端（0.4 原型，Windows MSVC 仅）**：`source/d3d11/D3D11Backend.cpp` + `D3D11Memory.h/.cpp`，通过统一内存管理（`D3D11Memory` facade + 可插拔子分配器）实现 buffer 子分配（parent + offset）、纹理专用块、着色器编译（HLSL → DXBC  via `D3DCompile`，ALSL → HLSL）、图形/计算管线、bind group/布局、命令缓冲区（即时上下文）、拷贝（buffer→buffer）、核心 draw/dispatch/indirect、`pipelineBarrier` 为 no-op（隐式同步）、push constants（专用 CB @ register 0）、fence/semaphore（CPU 侧）、query pool（NotSupported）、swapchain（NotSupported）、光追/加速结构/SBT/描述符数组（NotSupported）。`Backend` 枚举追加 `D3D11`（增量式，不改动现有 API）；`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；MinGW 不编译 D3D11（缺 `d3d11.h`/`d3dcompiler.h` 与导入库）。
+- **D3D11 后端（0.4，Windows MSVC 仅）**：`source/d3d11/D3D11Backend.cpp` + `D3D11Memory.h/.cpp`，通过统一内存管理（`D3D11Memory` facade + 可插拔子分配器）实现 buffer 子分配（parent + offset；Uniform/Storage/非 GpuOnly 专用分配，indirect 参数缓冲带 `MISC_DRAWINDIRECT_ARGS`）、纹理专用块、着色器编译（HLSL → DXBC via `D3DCompile`，ALSL → HLSL）、**着色器反射**（DXBC 经 `d3dcompiler_47!D3DReflect`：顶点输入 + 资源绑定；DXIL 容器优先走 dxcompiler，经典 DXBC 回退 D3DReflect）、图形/计算管线（含光栅化/混合/深度模板状态，`ScissorEnable` + `setViewport` 播种 scissor）、bind group/布局（VS/PS/CS 按 register 绑定）、命令缓冲区（即时上下文，图像拷贝在 `end()` 延迟执行保证顺序）、swapchain（`IDXGISwapChain1` + resize 重建 RTV）、读回（staging 纹理 + Map；`endRenderPass` 解绑 RTV/DSV 以允许对渲染目标做拷贝）、拷贝（buffer→buffer / buffer→image / image→buffer）、核心 draw/drawIndexed/dispatch 及 indirect 变体、fence/semaphore（CPU 侧）、push constants（专用 CB @ register 0）、`pipelineBarrier` 为 no-op（隐式同步）；query pool/光追/加速结构/SBT/描述符数组 NotSupported。`Backend` 枚举追加 `D3D11`（增量式，不改动现有 API）；`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；MinGW 不编译 D3D11（缺 `d3d11.h`/`d3dcompiler.h` 与导入库）。
 - Vulkan 增加 `InstanceDesc::vulkanApiVersion`（0 = 1.3）：支持 1.0 / 1.1 / 1.2 / 1.3。1.2+ 启用 buffer device address / 光追；1.1 走 `VK_KHR_buffer_device_address`；1.0 只用 core 特性。`test_render` 新增 1.0/1.1 设备 + 缓冲区测试（当前 574 checks）。
 - **OpenGL 版本选择**：`InstanceDesc` 新增 `openglApiVersion`（编码 `major*100+minor`，0 = 默认 4.5），`OpenGLInstance` 据此请求 3.3/4.0/4.1/4.3/4.5/4.6 core context，驱动返回最接近可用版本并回退，实际版本经 `glGetString(GL_VERSION)` 解析后填入 `DeviceInfo::apiVersion`。`backendName()` 报告实际版本。
 - **OpenGL ES**：新增独立后端 `source/gles/GLESBackend.cpp`（`Backend::OpenGLES`，增量式，不改动现有 API），`Factory.cpp` / `Backends.h` / `CMakeLists.txt` 已接入；`cmake/Toolchain-android.cmake` + `android/` 目录提供 Android NDK 交叉编译与 APK 打包模板。EGL 和 GLES 函数在运行时通过系统 EGL 库（Linux `libEGL.so.1` / Android 系统 libEGL）`dlopen` 查找，**库本身不 link 新依赖**；Windows 不提供 GLES（无系统 EGL）；系统无 EGL 时 `createInstance(Backend::OpenGLES)` 返回 `Error::NotSupported`。实现了 GLES 3.x 的 buffer/texture/texture view/sampler/shader（ALSL→GLSL，驱动编译）/图形与计算管线/命令缓冲区（即时上下文）/draw/dispatch/indirect/拷贝/查询池/fence/semaphore；swapchain/光追/描述符数组返回 `NotSupported`。
@@ -34,13 +34,21 @@
 - 无
 
 ### 优化
-- 无
+- D3D11 `copyImageToBuffer`/`copyBufferToImage` 在命令缓冲 `end()` 时统一执行：即时上下文上拷贝必须排在先前 recorded 的 draw/clear 之后。
 
 ### 修复
 - `OpenGLAdapter::apiVersion()` 不再硬编码 4.5（返回 0，实际版本在 `DeviceInfo::apiVersion`）。
+- **D3D11**：`D3D11Device` 成员析构顺序（`memOwned_` 必须先于 `allocator_` 声明，否则设备析构时 suballocator 对已释放的内存 facade 调 `destroyHeap`，use-after-free 崩溃）。
+- **D3D11**：type 4（CPU 可写常量缓冲）使用 `D3D11_USAGE_DYNAMIC`——原实现落到 `DEFAULT + CPU_ACCESS_WRITE` 非法组合，`CreateBuffer` 必然失败，`FrameAllocator` 因此无法建块。
+- **D3D11**：动态缓冲首次 `Map` 使用 `WRITE_DISCARD`（`WRITE_NO_OVERWRITE` 首映射非法，动态常量缓冲还需 11.1 特性）。
+- **D3D11**：buffer UAV/SRV 视图携带子分配偏移（`FirstElement = placement.offset / 4`）；GpuOnly Storage 保持专用分配（同块资源同时绑两个 UAV 会被运行时去重，破坏 compute 读/写模式）。
+- **D3D11**：`copyImageToBuffer` 走 staging 纹理 + Map（D3D11 无 D3D12 式纹理→缓冲 GPU 拷贝，直接 `CopySubresourceRegion` 被运行时静默丢弃）；`D3D11CommandBuffer` 持有 device 指针（原先恒空导致图像拷贝全部静默跳过）；`endRenderPass` 解绑 RTV/DSV。
+- **D3D11**：光栅化状态按管线描述创建（原先用驱动默认状态：cull back + CW front，CCW 三角形被整体剔除成黑屏）。
+- **D3D11**：`d3d11FormatSize` RG8 修正为 2 字节；`createBuffer` 拒绝路径补 `fail()` 日志（与 Vulkan 对齐）。
+- **Android**：`MainActivity` 加载 JNI 桥库 `aether_lumina_rhi_example`（原先只加载核心库，JNI 调用必抛 `UnsatisfiedLinkError`）。
 
 ### 验证
-- MSVC（Windows SDK 10.0.22621.0）：D3D11 后端编译 0 error；`ctest` 2/2 通过（`test_core`、`test_render` 均 0 failure；D3D11 已编译进库，`test_render` 尚未加入 D3D11 分支，GPU 端三角/计算/内存/defrag 测试待接入）。
+- MSVC（/W4 /WX，Windows SDK 10.0.28000.0）：全目标 clean 构建 0 warning 0 error（`test_render` 836 checks / 0 failures，AMD Radeon(TM) Graphics 真机，Vulkan 1.0/1.1 + D3D12 + D3D11 三后端全绿；D3D11 覆盖 triangle 逐像素读回、compute/indirect/render graph、反射、Buddy/Linear 可插拔分配、defrag、FrameAllocator+Profiler）。
 - OpenGL 版本选择：MSVC 编译 0 error（GPU context 创建需显示器环境，ctest 为纯单元测试不覆盖）。
 - OpenGL ES：MSVC 编译 0 error；无系统 EGL 库时 `createInstance(Backend::OpenGLES)` 返回 `Error::NotSupported`，库不 link 新依赖。
 

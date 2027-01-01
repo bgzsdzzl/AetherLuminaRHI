@@ -41,6 +41,9 @@ public:
     // 0 = DEFAULT, 1 = UPLOAD, 2 = READBACK, matching DeviceDesc memory usage)
     void* createHeap(uint64_t size, uint32_t type) override;
     void* createDedicated(uint64_t size, uint32_t type) override;
+    // Internal: exact-size buffer with explicit MiscFlags (indirect args).
+    void* createDedicatedEx(uint64_t size, uint32_t type, UINT misc);
+    void* createHeapEx(uint64_t size, uint32_t type, UINT misc);
     void destroyHeap(void* heap) override;
 
     // Internal helpers used by D3D11Buffer / defragmentation.

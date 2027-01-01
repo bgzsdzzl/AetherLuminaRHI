@@ -20,7 +20,12 @@ import android.widget.TextView;
 public class MainActivity extends Activity {
 
     static {
+        // Core RHI library first, then the JNI bridge that links against it.
+        // The bridge's CMake target is named aether_lumina_rhi_example
+        // (android/app/src/main/cpp/CMakeLists.txt); without loading it the
+        // native* methods below would throw UnsatisfiedLinkError.
         System.loadLibrary("aether_lumina_rhi");
+        System.loadLibrary("aether_lumina_rhi_example");
     }
 
     private native boolean nativeCreateGlesInstance();

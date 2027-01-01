@@ -3,6 +3,7 @@
 #include "aether_lumina_rhi/Reflection.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 
@@ -14,6 +15,8 @@
 #define INITGUID
 #include <dxc/dxcapi.h>
 #include <d3d12shader.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
 #endif
 
 #if defined(_WIN32)
@@ -322,6 +325,72 @@ bool reflectDxil(const void* code, size_t size, ShaderStage stage, ShaderReflect
     // The library stays loaded: the COM objects above release their vtables on destruction.
     return !out.bindings.empty() || !out.vertexInputs.empty();
 }
+
+// ---------------------------------------------------------------------------
+// DXBC reflection through d3dcompiler_47.dll (classic HLSL shaders, D3D11)
+// ---------------------------------------------------------------------------
+bool reflectDxbc(const void* code, size_t size, ShaderStage stage, ShaderReflection& out) {
+    using PD3DReflectFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, REFIID, void**);
+    HMODULE library = GetModuleHandleW(L"d3dcompiler_47.dll");
+    if (!library) library = LoadLibraryW(L"d3dcompiler_47.dll");
+    if (!library) return false;
+    auto reflect = reinterpret_cast<PD3DReflectFn>(GetProcAddress(library, "D3DReflect"));
+    if (!reflect) return false;
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (FAILED(reflect(code, size, IID_ID3D11ShaderReflection,
+                       reinterpret_cast<void**>(reflection.GetAddressOf())))) {
+        return false;
+    }
+    D3D11_SHADER_DESC shaderDesc{};
+    if (FAILED(reflection->GetDesc(&shaderDesc))) return false;
+
+    const UINT bindingCount = shaderDesc.BoundResources;
+    for (UINT i = 0; i < bindingCount; ++i) {
+        D3D11_SHADER_INPUT_BIND_DESC desc{};
+        if (FAILED(reflection->GetResourceBindingDesc(i, &desc))) continue;
+        ShaderBindingReflection binding{};
+        binding.name = desc.Name ? desc.Name : "";
+        binding.binding = desc.BindPoint;
+        binding.set = 0;  // classic SM5.0 has no register spaces
+        binding.count = desc.BindCount;
+        binding.stages = stage;
+        switch (desc.Type) {
+            case D3D_SIT_CBUFFER: binding.type = DescriptorType::UniformBuffer; break;
+            case D3D_SIT_STRUCTURED:
+            case D3D_SIT_BYTEADDRESS:
+            case D3D_SIT_UAV_RWSTRUCTURED:
+            case D3D_SIT_UAV_RWBYTEADDRESS: binding.type = DescriptorType::StorageBuffer; break;
+            case D3D_SIT_TEXTURE: binding.type = DescriptorType::SampledImage; break;
+            case D3D_SIT_UAV_RWTYPED: binding.type = DescriptorType::StorageImage; break;
+            case D3D_SIT_SAMPLER: binding.type = DescriptorType::Sampler; break;
+            case D3D_SIT_RTACCELERATIONSTRUCTURE:
+                binding.type = DescriptorType::AccelerationStructure;
+                break;
+            default: continue;
+        }
+        out.bindings.push_back(std::move(binding));
+    }
+
+    const UINT inputCount = shaderDesc.InputParameters;
+    for (UINT i = 0; i < inputCount; ++i) {
+        D3D11_SIGNATURE_PARAMETER_DESC desc{};
+        if (FAILED(reflection->GetInputParameterDesc(i, &desc))) continue;
+        if (desc.SystemValueType != D3D_NAME_UNDEFINED) continue;  // skip SV_* system values
+        VertexInputReflection input{};
+        input.semanticName = desc.SemanticName ? desc.SemanticName : "TEXCOORD";
+        input.semanticIndex = desc.SemanticIndex;
+        input.location = desc.Register;
+        const uint32_t components = desc.Mask == 0xf ? 4 : desc.Mask == 0x7 ? 3
+                                  : desc.Mask == 0x3 ? 2 : 1;
+        const bool floating = desc.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32;
+        input.format = components == 1 ? (floating ? Format::R32Float : Format::R32Uint)
+                     : components == 2 ? (floating ? Format::RG32Float : Format::RG32Uint)
+                     : components == 3 ? (floating ? Format::RGB32Float : Format::RGB32Uint)
+                                       : (floating ? Format::RGBA32Float : Format::RGBA32Uint);
+        out.vertexInputs.push_back(std::move(input));
+    }
+    return !out.bindings.empty() || !out.vertexInputs.empty();
+}
 #endif
 
 }  // namespace
@@ -335,8 +404,12 @@ Expected<ShaderReflection> reflectShader(IShader* shader) {
     if (magic == 0x07230203)
         reflected = reflectSpirv(shader->code(), shader->codeSize(), shader->stage(), result);
 #if defined(_WIN32)
-    else
-        reflected = reflectDxil(shader->code(), shader->codeSize(), shader->stage(), result);
+    else if (magic == 0x43425844) {  // 'DXBC' container (classic DXBC + DXIL)
+        // DXIL-based shaders (dxc, D3D12) reflect through dxcompiler; classic
+        // DXBC (D3DCompile, D3D11) falls back to d3dcompiler's D3DReflect.
+        reflected = reflectDxil(shader->code(), shader->codeSize(), shader->stage(), result) ||
+                    reflectDxbc(shader->code(), shader->codeSize(), shader->stage(), result);
+    }
 #endif
     if (!reflected) return unexpected(Error::NotSupported);
     return result;
