@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 bgzsdzzl
+// Copyright (c) 2026 bgzsdzzl
 // OpenGL ES backend (GLES 3.0/3.1/3.2, EGL context creation).
 //
 // EGL and GLES are loaded at runtime via LoadLibrary (Windows) / dlopen (Linux)
