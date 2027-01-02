@@ -36,6 +36,12 @@ struct DeviceState {
     uint32_t apiVersion = 0;
     std::string cachePath_;  // pipeline cache file (empty = disabled)
 
+    // Vulkan requires external synchronization for queue operations: submit /
+    // present / waitIdle on the same underlying VkQueue must be serialized.
+    // One device-level mutex guards every queue touchpoint (queues, swapchain
+    // present), mirroring the D3D11/D3D12 backends' device locks.
+    std::mutex queueMutex;
+
     ~DeviceState();
     bool saveCache() noexcept;  // write VkPipelineCache data to cachePath_
 };
@@ -501,6 +507,7 @@ public:
     QueueType type() const noexcept override { return type_; }
     uint32_t familyIndex() const noexcept override { return family_; }
     void submit(const SubmitDesc& desc) noexcept override {
+        std::lock_guard<std::mutex> lock(state_->queueMutex);
         std::vector<VkCommandBuffer> cmdBuffers;
         cmdBuffers.reserve(desc.commandBuffers.size());
         for (auto* cmd : desc.commandBuffers) cmdBuffers.push_back(static_cast<VkCommandBuffer>(cmd->nativeHandle()));
@@ -526,7 +533,10 @@ public:
         VkResult result = vkQueueSubmit(queue_, 1, &info, desc.fence ? static_cast<VkFence>(desc.fence->nativeHandle()) : VK_NULL_HANDLE);
         if (result != VK_SUCCESS) RHI_ERROR("vulkan", "vkQueueSubmit failed: ", static_cast<int>(result));
     }
-    void waitIdle() noexcept override { vkQueueWaitIdle(queue_); }
+    void waitIdle() noexcept override {
+        std::lock_guard<std::mutex> lock(state_->queueMutex);
+        vkQueueWaitIdle(queue_);
+    }
     void* nativeHandle() const noexcept override { return queue_; }
 
 private:
@@ -867,6 +877,7 @@ public:
         return unexpected(toError(r));
     }
     void present(uint32_t imageIndex, std::span<ISemaphore* const> waits) noexcept override {
+        std::lock_guard<std::mutex> lock(state_->queueMutex);
         std::vector<VkSemaphore> semaphores;
         semaphores.reserve(waits.size());
         for (auto* s : waits) semaphores.push_back(static_cast<VkSemaphore>(s->nativeHandle()));
