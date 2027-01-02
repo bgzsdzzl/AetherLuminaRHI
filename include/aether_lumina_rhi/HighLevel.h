@@ -304,6 +304,11 @@ private:
         RGAccelerationStructureDesc accelerationStructureDesc{};
         RGShaderBindingTableDesc shaderBindingTableDesc{};
         int32_t producer = -1;
+        // Last writer / last reader pass during compile(): dependency edges
+        // chain through these transitively, keeping the build linear in total
+        // touches instead of scanning all earlier passes per write.
+        int32_t lastWriter = -1;
+        int32_t lastReader = -1;
         std::vector<int32_t> consumers;
         int32_t firstUse = 0;
         int32_t lastUse = 0;
@@ -345,6 +350,8 @@ private:
 
     void ensurePhysicalResources();
     void recordPass(uint32_t passIndex, ICommandBuffer* cmd, Profiler* profiler = nullptr);
+    // 0 = texture, 1 = buffer, 2 = acceleration structure, 3 = shader binding table.
+    static int resourceCategory(const Resource& resource) noexcept;
 
     IDevice* device_ = nullptr;
     std::string name_;
@@ -353,6 +360,19 @@ private:
     std::vector<uint32_t> order_;
     std::unordered_set<uint32_t> externalInputs_;
     bool compiled_ = false;
+    bool physicalResourcesCreated_ = false;
+
+    // Queue scheduling (built by compile()): consecutive scheduled passes of
+    // the same queue type form one group / command buffer. dependsOn lists
+    // group indices whose writes this group must wait for, synchronized with
+    // binary semaphores; groups are always submitted in schedule order so
+    // every waited semaphore is signaled before the wait.
+    struct QueueGroup {
+        QueueType queueType = QueueType::Graphics;
+        std::vector<uint32_t> passes;
+        std::vector<uint32_t> dependsOn;
+    };
+    std::vector<QueueGroup> queueGroups_;
 
     // Physical resources, one per alias slot, created on first execute.
     std::vector<TexturePtr> slotTextures_;
@@ -420,6 +440,12 @@ public:
 private:
     friend class CpuScope;
     friend class GpuIntervalScope;
+    // Records a GPU timestamp and returns its query index, or ~0u when the
+    // pool is unavailable or exhausted.
+    uint32_t writeTimestampIndex(ICommandBuffer* cmd) noexcept;
+    // Merges a named result into results_ (creating it on first use) through
+    // the hash index; CPU and GPU paths share one lookup.
+    ProfileScopeResult& mergeResult(const std::string& name);
     struct CpuEntry {
         std::string name;
         std::chrono::steady_clock::time_point start{};
@@ -429,6 +455,7 @@ private:
         std::string label;
         uint32_t queryStart = 0;
         uint32_t queryEnd = 0;
+        bool valid = false;  // interval entries: both timestamps were recorded
     };
 
     IDevice* device_ = nullptr;
@@ -436,6 +463,7 @@ private:
     std::vector<CpuEntry> cpuEntries_;
     std::vector<GpuEntry> gpuEntries_;
     std::vector<ProfileScopeResult> results_;
+    std::unordered_map<std::string, size_t> resultIndex_;  // name -> results_ slot
     uint32_t queryCursor_ = 0;
     bool frameOpen_ = false;
     uint32_t maxTimestamps_ = 0;

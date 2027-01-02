@@ -8,6 +8,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__ANDROID__)
+// Android: platform surfaces come through ANativeWindow (VK_KHR_android_surface);
+// no X11 headers exist in the NDK sysroot.
+#define VK_USE_PLATFORM_ANDROID_KHR
 #elif defined(__linux__)
 #define VK_USE_PLATFORM_XLIB_KHR
 #include <X11/Xlib.h>

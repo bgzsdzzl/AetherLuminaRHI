@@ -1,4 +1,5 @@
 build/
+build*/
 build-msvc/
 build-wsl/
 build-ninja/
@@ -12,4 +13,5 @@ compile_commands.json
 .vscode/
 .git.sha1.bak/
 
-build.log
+*.log
+test_pipeline_cache.bin
