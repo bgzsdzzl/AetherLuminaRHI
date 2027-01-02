@@ -491,6 +491,172 @@ static void testShaderLanguageNames() {
     CHECK(dxil.error() == Error::InvalidArgument);
 }
 
+static std::string trAlsl(const char* src, ALSLTarget target, ShaderStage stage,
+                          const char* entry, std::string& log) {
+    return alslTranslate(src, std::strlen(src), target, stage, entry, log);
+}
+
+static void testAlslV2() {
+    CHECK(std::strcmp(alslTargetName(ALSLTarget::HLSL), "HLSL") == 0);
+    CHECK(std::strcmp(alslTargetName(ALSLTarget::GLSL), "GLSL") == 0);
+    CHECK(std::strcmp(alslTargetName(ALSLTarget::GLSL_ES), "GLSL_ES") == 0);
+    CHECK(std::strcmp(alslTargetName(ALSLTarget::GLSL_VULKAN), "GLSL_VULKAN") == 0);
+    CHECK(std::strcmp(alslTargetName(static_cast<ALSLTarget>(99)), "UNKNOWN") == 0);
+
+    std::string log;
+    CHECK(trAlsl("", ALSLTarget::HLSL, ShaderStage::Vertex, "main", log).empty());
+    CHECK(log == "empty ALSL source");
+
+    // Default vertex shader across all four targets.
+    const char* vs = alslDefaultVertexSource();
+    const std::string vsHlsl = trAlsl(vs, ALSLTarget::HLSL, ShaderStage::Vertex, "main", log);
+    CHECK(vsHlsl.find("cbuffer PerFrame : register(b0, space0)") != std::string::npos);
+    CHECK(vsHlsl.find("float4 main(float4 pos : POSITION, float2 uv : TEXCOORD) : SV_POSITION") != std::string::npos);
+    CHECK(vsHlsl.find("return mul(modelViewProjection, pos);") != std::string::npos);
+
+    const std::string vsGlsl = trAlsl(vs, ALSLTarget::GLSL, ShaderStage::Vertex, "main", log);
+    CHECK(vsGlsl.find("#version 430 core") == 0);
+    CHECK(vsGlsl.find("layout(binding = 0) uniform PerFrame") != std::string::npos);
+    CHECK(vsGlsl.find("mat4x4 modelViewProjection;") != std::string::npos);
+    CHECK(vsGlsl.find("layout(location = 0) in vec4 pos;") != std::string::npos);
+    CHECK(vsGlsl.find("layout(location = 1) in vec2 uv;") != std::string::npos);
+    CHECK(vsGlsl.find("gl_Position = (modelViewProjection * pos);") != std::string::npos);
+
+    const std::string vsEs = trAlsl(vs, ALSLTarget::GLSL_ES, ShaderStage::Vertex, "main", log);
+    CHECK(vsEs.find("#version 300 es") == 0);
+    CHECK(vsEs.find("precision highp float;") != std::string::npos);
+    CHECK(vsEs.find("uniform PerFrame") != std::string::npos);
+    CHECK(vsEs.find("layout(binding") == std::string::npos);
+
+    const std::string vsVk = trAlsl(vs, ALSLTarget::GLSL_VULKAN, ShaderStage::Vertex, "main", log);
+    CHECK(vsVk.find("#version 450 core") == 0);
+    CHECK(vsVk.find("layout(std140, set = 0, binding = 0) uniform PerFrame") != std::string::npos);
+
+    // Default fragment shader: texture sampling + semantic output mapping.
+    const char* fs = alslDefaultFragmentSource();
+    const std::string fsHlsl = trAlsl(fs, ALSLTarget::HLSL, ShaderStage::Fragment, "main", log);
+    CHECK(fsHlsl.find("Texture2D diffuseTex : register(t0, space0);") != std::string::npos);
+    CHECK(fsHlsl.find("SamplerState diffuseSampler : register(s1, space0);") != std::string::npos);
+    CHECK(fsHlsl.find("return diffuseTex.Sample(diffuseSampler, uv);") != std::string::npos);
+    CHECK(fsHlsl.find("SV_TARGET0") != std::string::npos);
+
+    const std::string fsGlsl = trAlsl(fs, ALSLTarget::GLSL, ShaderStage::Fragment, "main", log);
+    CHECK(fsGlsl.find("layout(binding = 0) uniform sampler2D diffuseTex;") != std::string::npos);
+    CHECK(fsGlsl.find("is implicit in GLSL") != std::string::npos);
+    CHECK(fsGlsl.find("layout(location = 0) out vec4 alsl_out0;") != std::string::npos);
+    CHECK(fsGlsl.find("alsl_out0 = texture(diffuseTex, uv);") != std::string::npos);
+
+    const std::string fsEs = trAlsl(fs, ALSLTarget::GLSL_ES, ShaderStage::Fragment, "main", log);
+    CHECK(fsEs.find("layout(binding") == std::string::npos);
+    CHECK(fsEs.find("in vec2 uv;") != std::string::npos);
+    CHECK(fsEs.find("layout(location = 0) out vec4 alsl_out0;") != std::string::npos);
+
+    const std::string fsVk = trAlsl(fs, ALSLTarget::GLSL_VULKAN, ShaderStage::Fragment, "main", log);
+    CHECK(fsVk.find("layout(set = 0, binding = 0) uniform sampler2D diffuseTex;") != std::string::npos);
+
+    // Default compute shader: numthreads, structured buffer, built-ins.
+    const char* cs = alslDefaultComputeSource();
+    const std::string csHlsl = trAlsl(cs, ALSLTarget::HLSL, ShaderStage::Compute, "main", log);
+    CHECK(csHlsl.find("RWStructuredBuffer<float4> outputBuffer : register(u0, space0);") != std::string::npos);
+    CHECK(csHlsl.find("[numthreads(8, 8, 1)]") != std::string::npos);
+    CHECK(csHlsl.find("uint3 dt : SV_DispatchThreadID") != std::string::npos);
+
+    const std::string csGlsl = trAlsl(cs, ALSLTarget::GLSL, ShaderStage::Compute, "main", log);
+    CHECK(csGlsl.find("layout(std430, binding = 0) coherent buffer alsl_sb_outputBuffer") != std::string::npos);
+    CHECK(csGlsl.find("vec4 alsl_data_outputBuffer[];") != std::string::npos);
+    CHECK(csGlsl.find("layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;") != std::string::npos);
+    CHECK(csGlsl.find("alsl_data_outputBuffer[gl_GlobalInvocationID.x]") != std::string::npos);
+    CHECK(csGlsl.find("clamp(float(gl_GlobalInvocationID.x) / 64.0, 0.0, 1.0)") != std::string::npos);
+
+    const std::string csVk = trAlsl(cs, ALSLTarget::GLSL_VULKAN, ShaderStage::Compute, "main", log);
+    CHECK(csVk.find("layout(std430, set = 0, binding = 0) coherent buffer") != std::string::npos);
+    CHECK(trAlsl(cs, ALSLTarget::GLSL_ES, ShaderStage::Compute, "main", log).empty());
+    CHECK(log.find("StructuredBuffer requires GLSL ES 3.10+") != std::string::npos);
+
+    // Intrinsic mapping, helper functions, struct members, postfix semantics.
+    const char* rich = R"alsl(
+[[binding(1, 2)]] texture2D texA;
+[[binding(1, 3)]] sampler2D sampA;
+struct Varying { float4 pos : SV_POSITION; float2 uv : TEXCOORD; };
+float3 shade(float3 c) {
+    return rsqrt(max(saturate(c), 0.001)) + lerp(frac(c), sin(c), 0.5);
+}
+[[numthreads(4, 4, 1)]]
+void cs_main(uint3 id : SV_DispatchThreadID) {
+    float2 uv = float2(id.xy) / 4.0;
+    float4 lod = textureLod(texA, sampA, uv, 0.0);
+    float4 grad = textureGrad(texA, sampA, uv, ddx(uv), ddy(uv));
+    float4 fetched = textureLoad(texA, int2(id.xy), 0);
+    float a = atan2(lod.r, lod.g) + fmod(lod.b, 1.0) + asfloat(id.x);
+    float3 s = shade(float3(a, a, a)) + float3(grad.rgb) + float3(fetched.rgb);
+}
+)alsl";
+    const std::string richHlsl = trAlsl(rich, ALSLTarget::HLSL, ShaderStage::Compute, "main", log);
+    CHECK(richHlsl.find("Texture2D texA : register(t2, space1);") != std::string::npos);
+    CHECK(richHlsl.find("SamplerState sampA : register(s3, space1);") != std::string::npos);
+    CHECK(richHlsl.find("float4 pos : SV_POSITION;") != std::string::npos);
+    CHECK(richHlsl.find("texA.SampleLevel(sampA, uv, 0.0)") != std::string::npos);
+    CHECK(richHlsl.find("texA.SampleGrad(sampA, uv, ddx(uv), ddy(uv))") != std::string::npos);
+    CHECK(richHlsl.find("texA.Load(int3(int2(id.xy), 0))") != std::string::npos);
+    CHECK(richHlsl.find("atan2(lod.r, lod.g)") != std::string::npos);
+    CHECK(richHlsl.find("fmod(lod.b, 1.0)") != std::string::npos);
+    CHECK(richHlsl.find("asfloat(id.x)") != std::string::npos);
+
+    const std::string richGlsl = trAlsl(rich, ALSLTarget::GLSL, ShaderStage::Compute, "main", log);
+    CHECK(richGlsl.find("layout(binding = 2) uniform sampler2D texA;") != std::string::npos);
+    CHECK(richGlsl.find("float4 pos;") == std::string::npos);
+    CHECK(richGlsl.find("vec4 pos;") != std::string::npos);
+    CHECK(richGlsl.find("textureLod(texA, uv, 0.0)") != std::string::npos);
+    CHECK(richGlsl.find("textureGrad(texA, uv, dFdx(uv), dFdy(uv))") != std::string::npos);
+    CHECK(richGlsl.find("texelFetch(texA, int2(gl_GlobalInvocationID.xy), 0)") != std::string::npos);
+    CHECK(richGlsl.find("atan(lod.r, lod.g)") != std::string::npos);
+    CHECK(richGlsl.find("mod(lod.b, 1.0)") != std::string::npos);
+    CHECK(richGlsl.find("uintBitsToFloat(gl_GlobalInvocationID.x)") != std::string::npos);
+    CHECK(richGlsl.find("clamp(") != std::string::npos);
+    CHECK(richGlsl.find("mix(") != std::string::npos);
+    CHECK(richGlsl.find("fract(") != std::string::npos);
+    CHECK(richGlsl.find("inversesqrt(") != std::string::npos);
+
+    // Stage-aware semantic mapping for built-ins.
+    const char* builtin = R"alsl(
+[[semantic("SV_POSITION")]] float4 vs_main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    return float4(float(vid + iid), 0.0, 0.0, 1.0);
+}
+)alsl";
+    const std::string builtinVk = trAlsl(builtin, ALSLTarget::GLSL_VULKAN,
+                                         ShaderStage::Vertex, "main", log);
+    CHECK(builtinVk.find("gl_VertexID") != std::string::npos);
+    CHECK(builtinVk.find("gl_InstanceID") != std::string::npos);
+    CHECK(builtinVk.find("gl_Position =") != std::string::npos);
+
+    // Backward-compatible overload infers stage from entry point name.
+    const std::string legacy = alslTranslate(vs, std::strlen(vs),
+                                             ALSLTarget::GLSL_VULKAN,
+                                             "vertex_main", log);
+    CHECK(legacy.find("#version 450 core") == 0);
+    CHECK(legacy.find("gl_Position =") != std::string::npos);
+
+    // Diagnostics: malformed input must fail with a line-numbered message.
+    CHECK(trAlsl("[[bogus(1)]] float x;", ALSLTarget::HLSL,
+                 ShaderStage::Vertex, "main", log).empty());
+    CHECK(log.find("line 1:") == 0);
+    CHECK(log.find("unknown attribute") != std::string::npos);
+    CHECK(trAlsl("void main() { float x = saturate(1.0, 2.0); }", ALSLTarget::HLSL,
+                 ShaderStage::Vertex, "main", log).empty());
+    CHECK(log.find("expects 1 argument") != std::string::npos);
+    CHECK(trAlsl("void main() { float x = (1.0; }", ALSLTarget::GLSL,
+                 ShaderStage::Vertex, "main", log).empty());
+    CHECK(log.find("unbalanced parentheses") != std::string::npos);
+    CHECK(trAlsl("/* unterminated", ALSLTarget::HLSL,
+                 ShaderStage::Vertex, "main", log).empty());
+    CHECK(log.find("unterminated block comment") != std::string::npos);
+
+    // ShaderCompiler accepts ALSL for both SPIR-V and DXIL targets.
+    auto alsSpirv = IShaderCompiler::create(ShaderLanguage::ALS, ShaderTarget::SPIRV);
+    auto alsDxil = IShaderCompiler::create(ShaderLanguage::ALS, ShaderTarget::DXIL);
+    CHECK(static_cast<bool>(alsSpirv) == static_cast<bool>(alsDxil));
+}
+
 int main() {
     testFlags();
     testExpected();
@@ -503,6 +669,7 @@ int main() {
     testMemoryStress();
     testSimpleApi();
     testShaderLanguageNames();
+    testAlslV2();
     return rhi_test::finish("core");
 }
 

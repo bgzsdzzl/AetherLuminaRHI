@@ -2743,7 +2743,7 @@ public:
             if (desc.language == ShaderLanguage::ALS) {
                 std::string log;
                 hlslSource = alslTranslate(desc.source, desc.sourceSize,
-                                           ALSLTarget::HLSL,
+                                           ALSLTarget::HLSL, desc.stage,
                                            desc.entryPoint, log);
                 if (hlslSource.empty()) {
                     std::string msg = "ALSL->HLSL translation failed: " + log;

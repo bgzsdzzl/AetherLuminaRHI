@@ -14,6 +14,7 @@
 #include "SimpleApi.h"
 #include "Reflection.h"
 #include "ShaderCompiler.h"
+#include "ALSL.h"
 
 namespace aether_lumina_rhi {
 RHI_API const char* versionString() noexcept;

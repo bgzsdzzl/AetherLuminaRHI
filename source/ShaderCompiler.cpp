@@ -1,6 +1,7 @@
 // Copyright (c) 2026 bgzsdzzl
 // Runtime shader compilation + hot-reload implementation.
 #include "aether_lumina_rhi/ShaderCompiler.h"
+#include "aether_lumina_rhi/ALSL.h"
 #include "aether_lumina_rhi/Device.h"
 
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <system_error>
 #include <thread>
 
 #if !defined(_WIN32)
@@ -129,8 +131,14 @@ int runProcessUnix(const std::string& cmdLine, const std::string& workingDir,
 class ProcessShaderCompiler final : public IShaderCompiler {
 public:
     ProcessShaderCompiler(ShaderLanguage language, ShaderTarget target)
-        : language_(language), target_(target) {
-        if (language_ == ShaderLanguage::GLSL && target_ == ShaderTarget::SPIRV) {
+        : language_(language), target_(target),
+          effectiveLanguage_(language == ShaderLanguage::ALS
+                                 ? (target == ShaderTarget::SPIRV
+                                        ? ShaderLanguage::GLSL
+                                        : ShaderLanguage::HLSL)
+                                 : language) {
+        if (effectiveLanguage_ == ShaderLanguage::GLSL &&
+            target_ == ShaderTarget::SPIRV) {
             compiler_ = findExecutable({"glslangValidator", "glslang"});
         } else {
             compiler_ = findExecutable({"dxc"});
@@ -147,36 +155,72 @@ public:
             return unexpected(Error::InvalidArgument);
         }
         // GLSL -> DXIL is not supported by either backend.
-        if (language_ == ShaderLanguage::GLSL && target_ == ShaderTarget::DXIL) {
+        if (effectiveLanguage_ == ShaderLanguage::GLSL && target_ == ShaderTarget::DXIL) {
             outLog = "GLSL to DXIL compilation is not supported";
             return unexpected(Error::NotSupported);
         }
         // HLSL -> SPIR-V / DXIL requires dxc.
-        if (language_ == ShaderLanguage::HLSL && compiler_.empty()) {
+        if (effectiveLanguage_ == ShaderLanguage::HLSL && compiler_.empty()) {
             outLog = "dxc executable not found";
             return unexpected(Error::NotSupported);
+        }
+
+        std::string translated;
+        const char* sourceData = desc.source;
+        size_t sourceSize = desc.sourceSize;
+        if (language_ == ShaderLanguage::ALS) {
+            std::string alsSource;
+            if (desc.source) {
+                alsSource.assign(desc.source, desc.sourceSize);
+            } else {
+                alsSource = readTextFile(desc.filePath);
+            }
+            if (alsSource.empty()) {
+                outLog = "empty ALSL source";
+                return unexpected(Error::InvalidArgument);
+            }
+            std::string definePrefix = desc.definePrefix ? desc.definePrefix : "";
+            if (!definePrefix.empty() && definePrefix.back() != '\n') definePrefix += '\n';
+            const std::string fullSource = definePrefix + alsSource;
+            std::string log;
+            translated = alslTranslate(
+                fullSource.c_str(), fullSource.size(),
+                target_ == ShaderTarget::SPIRV ? ALSLTarget::GLSL_VULKAN
+                                               : ALSLTarget::HLSL,
+                desc.stage, desc.entryPoint, log);
+            if (translated.empty()) {
+                outLog = "ALSL translation failed: " + log;
+                return unexpected(Error::ShaderCompilationFailed);
+            }
+            sourceData = translated.c_str();
+            sourceSize = translated.size();
         }
 
         // Write source to a temp file if we only have a buffer.
         std::filesystem::path sourcePath;
         bool tempFile = false;
-        if (desc.source) {
+        if (sourceData) {
             const char* ext = ".hlsl";
-            if (target_ == ShaderTarget::SPIRV && language_ == ShaderLanguage::GLSL) {
+            if (target_ == ShaderTarget::SPIRV &&
+                effectiveLanguage_ == ShaderLanguage::GLSL) {
                 switch (desc.stage) {
                     case ShaderStage::Vertex: ext = ".vert"; break;
                     case ShaderStage::Fragment: ext = ".frag"; break;
                     case ShaderStage::Compute: ext = ".comp"; break;
+                    case ShaderStage::RayGeneration: ext = ".rgen"; break;
+                    case ShaderStage::Miss: ext = ".rmiss"; break;
+                    case ShaderStage::ClosestHit: ext = ".rchit"; break;
                     default: ext = ".vert"; break;
                 }
             }
             {
                 std::string name = "rhi_shader_" +
-                                   std::to_string(std::hash<std::string>{}(desc.source)) + ext;
+                                   std::to_string(std::hash<std::string>{}(
+                                       std::string(sourceData, sourceSize))) + ext;
                 sourcePath = std::filesystem::temp_directory_path() / name;
             }
             std::ofstream out(sourcePath, std::ios::binary);
-            out.write(desc.source, static_cast<std::streamsize>(desc.sourceSize));
+            out.write(sourceData, static_cast<std::streamsize>(sourceSize));
             out.close();
             tempFile = true;
         } else {
@@ -203,10 +247,16 @@ public:
 #endif
 
         std::vector<uint8_t> spirv;
-        std::ifstream bin(outPath, std::ios::binary);
-        if (bin) {
-            spirv = {std::istreambuf_iterator<char>(bin), std::istreambuf_iterator<char>()};
-        }
+        {
+            std::ifstream bin(outPath, std::ios::binary);
+            if (bin) {
+                spirv = {std::istreambuf_iterator<char>(bin), std::istreambuf_iterator<char>()};
+            }
+        }  // Close the input handle before removing the file (required on Windows).
+
+        std::error_code ec;
+        if (tempFile) std::filesystem::remove(sourcePath, ec);
+        std::filesystem::remove(outPath, ec);
 
         if (code != 0) {
             outLog = compiler_ + " " + args +
@@ -218,8 +268,6 @@ public:
             return unexpected(Error::ShaderCompilationFailed);
         }
 
-        if (tempFile) std::filesystem::remove(sourcePath);
-        std::filesystem::remove(outPath);
         return spirv;
     }
 
@@ -284,7 +332,7 @@ private:
         }
         const char* entry = desc.entryPoint ? desc.entryPoint : "main";
 
-        if (language_ == ShaderLanguage::GLSL && target_ == ShaderTarget::SPIRV) {
+        if (effectiveLanguage_ == ShaderLanguage::GLSL && target_ == ShaderTarget::SPIRV) {
             const char* stage = "vert";
             switch (desc.stage) {
                 case ShaderStage::Vertex: stage = "vert"; break;
@@ -302,11 +350,11 @@ private:
             os << "-V --target-env " << (rayTracingStage ? "vulkan1.2" : "vulkan1.1")
                << " -S " << stage << " -e " << entry << " -o "
                << escapeArg(output.string()) << " " << escapeArg(source.string());
-        } else if (language_ == ShaderLanguage::HLSL && target_ == ShaderTarget::SPIRV) {
+        } else if (effectiveLanguage_ == ShaderLanguage::HLSL && target_ == ShaderTarget::SPIRV) {
             // dxc -T <profile> -E <entry> -spirv -Fo <out> <in>
             os << "-T " << profile << " -E " << entry << " -spirv -Fo "
                << escapeArg(output.string()) << " " << escapeArg(source.string());
-        } else if (language_ == ShaderLanguage::HLSL && target_ == ShaderTarget::DXIL) {
+        } else if (effectiveLanguage_ == ShaderLanguage::HLSL && target_ == ShaderTarget::DXIL) {
             // dxc -T <profile> -E <entry> -Fo <out> <in>
             os << "-T " << profile << " -E " << entry << " -Fo "
                << escapeArg(output.string()) << " " << escapeArg(source.string());
@@ -318,6 +366,7 @@ private:
 
     ShaderLanguage language_;
     ShaderTarget target_;
+    ShaderLanguage effectiveLanguage_;
     std::string compiler_;
     struct Watch { std::filesystem::path path; ReloadFn callback; std::filesystem::file_time_type lastTime; };
     std::unordered_map<uint64_t, Watch> watches_;

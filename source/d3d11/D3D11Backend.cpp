@@ -1739,7 +1739,13 @@ public:
             std::string hlsl;
             if (desc.language == ShaderLanguage::ALS) {
                 std::string log;
-                hlsl = alslTranslate(desc.source, desc.sourceSize, ALSLTarget::HLSL, desc.entryPoint, log);
+                hlsl = alslTranslate(desc.source, desc.sourceSize, ALSLTarget::HLSL,
+                                     desc.stage, desc.entryPoint, log);
+                if (hlsl.empty()) {
+                    std::string msg = "ALSL->HLSL translation failed: " + log;
+                    fail(Error::ShaderCompilationFailed, "createShader", msg.c_str());
+                    return unexpected(Error::ShaderCompilationFailed);
+                }
             } else {
                 hlsl.assign(desc.source, desc.sourceSize);
             }

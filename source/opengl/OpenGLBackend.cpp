@@ -1009,7 +1009,8 @@ public:
         if (desc.language == ShaderLanguage::ALS) {
             std::string log;
             glslSource = alslTranslate(glslSource.c_str(), glslSource.size(),
-                                       ALSLTarget::GLSL, desc.entryPoint, log);
+                                       ALSLTarget::GLSL, desc.stage,
+                                       desc.entryPoint, log);
             if (glslSource.empty()) {
                 fail(Error::ShaderCompilationFailed, "createShader",
                      ("ALSL->GLSL translation failed: " + log).c_str());
