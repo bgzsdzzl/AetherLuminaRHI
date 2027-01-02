@@ -57,6 +57,8 @@ set(RHI_PUBLIC_HEADERS
     include/aether_lumina_rhi/Reflection.h
     include/aether_lumina_rhi/ShaderCompiler.h
     include/aether_lumina_rhi/ALSL.h
+    include/aether_lumina_rhi/alsl/ALSL.h
+    include/aether_lumina_rhi/alsl/Ast.h
     include/aether_lumina_rhi/aetherluminarhi.h
 )
 
@@ -67,7 +69,12 @@ set(RHI_SOURCES
     source/HighLevel.cpp
     source/Reflection.cpp
     source/ShaderCompiler.cpp
-    source/ALSLTranslator.cpp
+    # ALSL subsystem (lexer / AST parser / semantic checker / multi-target emitter)
+    source/alsl/Lexer.cpp
+    source/alsl/Parser.cpp
+    source/alsl/Semantic.cpp
+    source/alsl/Emitter.cpp
+    source/alsl/ALSLTranslator.cpp
     # Memory abstraction layer (types / platform boundary / strategies)
     source/memory/MemoryTypes.cpp
     source/memory/MemoryPlatform.cpp

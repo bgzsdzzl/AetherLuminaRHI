@@ -657,6 +657,111 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     CHECK(static_cast<bool>(alsSpirv) == static_cast<bool>(alsDxil));
 }
 
+static void testAlslAst() {
+    std::string log;
+
+    // Public parser entry point builds a structured AST.
+    auto vs = alslParse(alslDefaultVertexSource(),
+                        std::strlen(alslDefaultVertexSource()),
+                        ShaderStage::Vertex, "main");
+    CHECK(vs.ok);
+    CHECK(vs.log.empty());
+    CHECK(vs.unit.decls.size() == 2);
+    CHECK(vs.unit.decls[0].kind == AstDecl::Kind::Cbuffer);
+    CHECK(vs.unit.decls[0].name == "PerFrame");
+    CHECK(vs.unit.decls[0].members.size() == 1);
+    CHECK(vs.unit.decls[0].members[0].type.toString() == "float4x4");
+    CHECK(vs.unit.decls[1].kind == AstDecl::Kind::Function);
+    CHECK(vs.unit.decls[1].name == "vertex_main");
+    CHECK(vs.unit.decls[1].params.size() == 2);
+    CHECK(vs.unit.decls[1].params[0].semantic == "POSITION");
+    CHECK(vs.unit.decls[1].body.size() == 1);
+    CHECK(vs.unit.decls[1].body[0]->kind == AstStmt::Kind::Return);
+    const AstExpr* ret = vs.unit.decls[1].body[0]->expr.get();
+    CHECK(ret != nullptr);
+    CHECK(ret->kind == AstExpr::Kind::Call);
+    CHECK(ret->args.size() == 3);
+    CHECK(ret->args[0]->text == "mul");
+    CHECK(ret->args[1]->text == "modelViewProjection");
+    CHECK(ret->args[2]->text == "pos");
+
+    const std::string dump = alslDumpAst(vs.unit);
+    CHECK(dump.find("TranslationUnit") == 0);
+    CHECK(dump.find("Decl Cbuffer PerFrame") != std::string::npos);
+    CHECK(dump.find("Decl Function vertex_main") != std::string::npos);
+    CHECK(dump.find("Call mul") != std::string::npos);
+
+    // Operator precedence: 1 + 2 * 3 parses multiplication deeper than addition.
+    const char* prec = "float f() { return 1 + 2 * 3; }";
+    auto p = alslParse(prec, std::strlen(prec), ShaderStage::Fragment, "main");
+    CHECK(p.ok);
+    const AstExpr* add = p.unit.decls[0].body[0]->expr.get();
+    CHECK(add != nullptr && add->kind == AstExpr::Kind::Binary && add->op == "+");
+    CHECK(add->args[1] != nullptr && add->args[1]->kind == AstExpr::Kind::Binary);
+    CHECK(add->args[1]->op == "*");
+    CHECK(add->args[1]->args[0]->text == "2");
+    CHECK(add->args[1]->args[1]->text == "3");
+
+    // Constant folding through the semantic pass.
+    const std::string folded = trAlsl(prec, ALSLTarget::HLSL,
+                                      ShaderStage::Fragment, "main", log);
+    CHECK(folded.find("return 7;") != std::string::npos);
+
+    // Control flow statements survive parse -> semantic -> emit.
+    const char* flow = R"alsl(
+float compute_sum(uint n) {
+    float total = 0.0;
+    for (uint i = 0; i < n; i++) {
+        if (i % 2 == 0) {
+            total = total + float(i);
+        } else {
+            total = total - 1.0;
+        }
+    }
+    while (total > 100.0) {
+        total = total - 10.0;
+    }
+    return total;
+}
+[[numthreads(4, 1, 1)]]
+void main(uint3 dt : SV_DispatchThreadID) {
+    float r = compute_sum(dt.x);
+}
+)alsl";
+    auto f = alslParse(flow, std::strlen(flow), ShaderStage::Compute, "main");
+    CHECK(f.ok);
+    CHECK(f.unit.decls.size() == 2);
+    CHECK(f.unit.decls[0].body.size() == 4);
+    CHECK(f.unit.decls[0].body[1]->kind == AstStmt::Kind::For);
+    CHECK(f.unit.decls[0].body[1]->init->kind == AstStmt::Kind::VarDecl);
+    CHECK(f.unit.decls[0].body[2]->kind == AstStmt::Kind::While);
+    const std::string flowHlsl = trAlsl(flow, ALSLTarget::HLSL,
+                                        ShaderStage::Compute, "main", log);
+    CHECK(flowHlsl.find("for (uint i = 0; i < n; i++)") != std::string::npos);
+    CHECK(flowHlsl.find("if (i % 2 == 0)") != std::string::npos);
+    CHECK(flowHlsl.find("while (total > 100.0)") != std::string::npos);
+    const std::string flowGlsl = trAlsl(flow, ALSLTarget::GLSL,
+                                        ShaderStage::Compute, "main", log);
+    CHECK(flowGlsl.find("for (uint i = 0; i < n; i++)") != std::string::npos);
+    CHECK(flowGlsl.find("else") != std::string::npos);
+
+    // Semantic diagnostics with line numbers.
+    CHECK(trAlsl("[[binding(0, 0)]] texture2D a;\n[[binding(0, 0)]] texture2D b;",
+                 ALSLTarget::HLSL, ShaderStage::Fragment, "main", log).empty());
+    CHECK(log.find("line 2: duplicate binding") == 0);
+    CHECK(trAlsl("float5 bad;", ALSLTarget::HLSL,
+                 ShaderStage::Vertex, "main", log).empty());
+    CHECK(log.find("unknown type 'float5'") != std::string::npos);
+    CHECK(trAlsl("void f(float x, float x) {}", ALSLTarget::HLSL,
+                 ShaderStage::Vertex, "main", log).empty());
+    CHECK(log.find("duplicate parameter 'x'") != std::string::npos);
+    CHECK(trAlsl("void f() { 1.0 = 2.0; }", ALSLTarget::HLSL,
+                 ShaderStage::Vertex, "main", log).empty());
+    CHECK(log.find("invalid assignment target") != std::string::npos);
+    CHECK(!alslParse("void f() { return (1 + 2; }", std::strlen("void f() { return (1 + 2; }"),
+                     ShaderStage::Vertex, "main").ok);
+}
+
 int main() {
     testFlags();
     testExpected();
@@ -670,6 +775,7 @@ int main() {
     testSimpleApi();
     testShaderLanguageNames();
     testAlslV2();
+    testAlslAst();
     return rhi_test::finish("core");
 }
 
