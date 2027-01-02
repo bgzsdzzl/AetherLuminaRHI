@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <queue>
 #include <set>
 #include <sstream>
 
@@ -357,12 +358,22 @@ uint32_t RenderGraph::addPass(const char* name, RGSetupFn setup, RGExecuteFn exe
     return static_cast<uint32_t>(passes_.size() - 1);
 }
 
-    Expected<void> RenderGraph::compile() {
+int RenderGraph::resourceCategory(const Resource& resource) noexcept {
+    if (resource.handle.isTexture) return 0;
+    if (!resource.accelerationStructureDesc.geometries.empty() ||
+        !resource.accelerationStructureDesc.instances.empty()) return 2;
+    if (resource.shaderBindingTableDesc.pipeline || resource.shaderBindingTableDesc.size > 0) return 3;
+    return 1;
+}
+
+Expected<void> RenderGraph::compile() {
     if (!device_) return unexpected(Error::InvalidArgument);
     compiled_ = false;
     order_.assign(passes_.size(), 0);
     for (auto& resource : resources_) {
         resource.producer = -1;
+        resource.lastWriter = -1;
+        resource.lastReader = -1;
         resource.consumers.clear();
         resource.firstUse = 0;
         resource.lastUse = 0;
@@ -395,6 +406,12 @@ uint32_t RenderGraph::addPass(const char* name, RGSetupFn setup, RGExecuteFn exe
     };
 
     // Determine producers/consumers and build ordering constraints in declaration order.
+    // Per-resource lastWriter/lastReader tracking keeps this linear in total
+    // touches (the previous scheme rescanned all earlier passes per write):
+    // reads chain to the first producer plus the most recent writer and the
+    // previous reader, writes chain to the last reader (WAR) and the last
+    // writer (WAW). Reading after a REWRITE now also depends on that rewrite;
+    // the old code only synced reads with the first producer.
     std::vector<std::vector<uint32_t>> edges(passes_.size());
     std::vector<uint32_t> inDegree(passes_.size(), 0);
     for (int32_t passIndex = 0; passIndex < static_cast<int32_t>(passes_.size()); ++passIndex) {
@@ -414,17 +431,19 @@ uint32_t RenderGraph::addPass(const char* name, RGSetupFn setup, RGExecuteFn exe
             resource.consumers.push_back(passIndex);
             if (resource.producer >= 0 && resource.producer != passIndex)
                 dependencies.insert(static_cast<uint32_t>(resource.producer));
-            for (int32_t other : resource.consumers)
-                if (other >= 0 && other != passIndex) dependencies.insert(static_cast<uint32_t>(other));
+            if (resource.lastWriter >= 0 && resource.lastWriter != passIndex)
+                dependencies.insert(static_cast<uint32_t>(resource.lastWriter));
+            if (resource.lastReader >= 0 && resource.lastReader != passIndex)
+                dependencies.insert(static_cast<uint32_t>(resource.lastReader));
+            resource.lastReader = passIndex;
         }
         for (auto handle : getPassWrites(pass)) {
-            for (int32_t p = 0; p < passIndex; ++p) {
-                const Pass& earlier = passes_[static_cast<size_t>(p)];
-                bool touches = false;
-                for (auto h : getPassReads(earlier)) touches |= (h.id == handle.id);
-                for (auto h : getPassWrites(earlier)) touches |= (h.id == handle.id);
-                if (touches) dependencies.insert(static_cast<uint32_t>(p));
-            }
+            Resource& resource = resources_[handle.id];
+            if (resource.lastReader >= 0 && resource.lastReader != passIndex)
+                dependencies.insert(static_cast<uint32_t>(resource.lastReader));
+            if (resource.lastWriter >= 0 && resource.lastWriter != passIndex)
+                dependencies.insert(static_cast<uint32_t>(resource.lastWriter));
+            resource.lastWriter = passIndex;
         }
         for (uint32_t dep : dependencies) {
             if (dep >= passes_.size()) continue;
@@ -433,18 +452,20 @@ uint32_t RenderGraph::addPass(const char* name, RGSetupFn setup, RGExecuteFn exe
         }
     }
 
-    // Stable topological sort.
-    std::vector<uint32_t> ready;
+    // Stable topological sort: a min-heap keeps the smallest pass id first
+    // (same order as the previous sort+erase loop) without the quadratic churn.
+    std::priority_queue<uint32_t, std::vector<uint32_t>, std::greater<uint32_t>> ready(
+        std::greater<uint32_t>{});
     for (uint32_t i = 0; i < passes_.size(); ++i)
-        if (inDegree[i] == 0) ready.push_back(i);
+        if (inDegree[i] == 0) ready.push(i);
     std::vector<uint32_t> sorted;
+    sorted.reserve(passes_.size());
     while (!ready.empty()) {
-        std::sort(ready.begin(), ready.end());
-        const uint32_t current = ready.front();
-        ready.erase(ready.begin());
+        const uint32_t current = ready.top();
+        ready.pop();
         sorted.push_back(current);
         for (uint32_t next : edges[current])
-            if (--inDegree[next] == 0) ready.push_back(next);
+            if (--inDegree[next] == 0) ready.push(next);
     }
     if (sorted.size() != passes_.size()) return unexpected(Error::ValidationFailed);
 
@@ -499,11 +520,46 @@ uint32_t RenderGraph::addPass(const char* name, RGSetupFn setup, RGExecuteFn exe
         resource.lastUse = std::max(resource.firstUse, last);
     }
 
+    // Queue groups: consecutive scheduled passes of the same queue type form
+    // one command buffer group. Resource dependencies between groups become
+    // binary semaphores in executeMultiQueue; group indices increase with
+    // schedule position, so dependsOn always references earlier groups.
+    queueGroups_.clear();
+    for (uint32_t passIndex : order_) {
+        const QueueType type = passes_[passIndex].queueType;
+        if (queueGroups_.empty() || queueGroups_.back().queueType != type) {
+            QueueGroup group{};
+            group.queueType = type;
+            group.passes.push_back(passIndex);
+            queueGroups_.push_back(std::move(group));
+        } else {
+            queueGroups_.back().passes.push_back(passIndex);
+        }
+    }
+    std::vector<int32_t> groupOfPass(passes_.size(), -1);
+    for (size_t g = 0; g < queueGroups_.size(); ++g)
+        for (uint32_t p : queueGroups_[g].passes) groupOfPass[p] = static_cast<int32_t>(g);
+    std::vector<std::set<uint32_t>> groupDeps(queueGroups_.size());
+    for (size_t dep = 0; dep < edges.size(); ++dep) {
+        if (!live[dep]) continue;
+        for (uint32_t dependent : edges[dep]) {
+            if (!live[dependent]) continue;
+            const int32_t from = groupOfPass[dep], to = groupOfPass[dependent];
+            if (from >= 0 && to >= 0 && from != to)
+                groupDeps[static_cast<size_t>(to)].insert(static_cast<uint32_t>(from));
+        }
+    }
+    for (size_t g = 0; g < queueGroups_.size(); ++g)
+        queueGroups_[g].dependsOn.assign(groupDeps[g].begin(), groupDeps[g].end());
+
     // Greedy interval aliasing: resources with disjoint lifetimes share a physical slot.
+    // Only same-category resources may alias; acceleration structures and shader
+    // binding tables never alias (each carries its own build inputs / records).
     std::vector<std::vector<int32_t>> slotEnds;
     auto compatible = [](const Resource& a, const Resource& b) {
-        if (a.handle.isTexture != b.handle.isTexture) return false;
-        if (a.handle.isTexture) {
+        const int categoryA = resourceCategory(a);
+        if (categoryA != resourceCategory(b)) return false;
+        if (categoryA == 0) {
             const auto& x = a.textureDesc;
             const auto& y = b.textureDesc;
             return x.format == y.format && x.extent.width == y.extent.width &&
@@ -511,7 +567,7 @@ uint32_t RenderGraph::addPass(const char* name, RGSetupFn setup, RGExecuteFn exe
                    x.mipLevels == y.mipLevels && x.arrayLayers == y.arrayLayers &&
                    x.samples == y.samples;
         }
-        return true;  // buffers of any size may share a slot; slot allocation takes the max size
+        return categoryA == 1;  // buffers of any size may share a slot; slot allocation takes the max size
     };
     for (auto& resource : resources_) {
         for (size_t slot = 0; slot < slotEnds.size(); ++slot) {
@@ -565,111 +621,146 @@ uint32_t RenderGraph::addPass(const char* name, RGSetupFn setup, RGExecuteFn exe
 }
 
 void RenderGraph::ensurePhysicalResources() {
-    if (slotTextures_.empty() && slotBuffers_.empty()) {
-        slotTextures_.resize(slotResource_.size());
-        slotBuffers_.resize(slotResource_.size());
-        slotAccelerationStructures_.resize(slotResource_.size());
-        slotShaderBindingTables_.resize(slotResource_.size());
-        for (size_t slot = 0; slot < slotResource_.size(); ++slot) {
-            const Resource& resource = resources_[static_cast<size_t>(slotResource_[slot])];
-            if (resource.handle.isTexture) {
-                const RGTextureDesc& td = resource.textureDesc;
-                TextureDesc textureDesc{};
-                textureDesc.type = TextureType::Texture2D;
-                textureDesc.format = td.format;
-                textureDesc.extent = td.extent;
-                textureDesc.mipLevels = td.mipLevels;
-                textureDesc.arrayLayers = td.arrayLayers;
-                textureDesc.samples = td.samples;
-                textureDesc.usage = td.usage | ImageUsage::TransferDst;
-                slotTextures_[slot] = device_->createTexture(textureDesc).valueOr(nullptr);
-            } else if (!resource.accelerationStructureDesc.geometries.empty() ||
-                       !resource.accelerationStructureDesc.instances.empty()) {
-                // Create acceleration structure
-                if (resource.accelerationStructureDesc.type == RGAccelerationStructureDesc::Type::BottomLevel) {
-                    BLASDesc blasDesc{};
-                    blasDesc.name = resource.name.c_str();
-                    blasDesc.buildFlags = resource.accelerationStructureDesc.buildFlags;
-                    for (const auto& geom : resource.accelerationStructureDesc.geometries) {
-                        BuildGeometryDesc geomDesc{};
-                        geomDesc.type = geom.type == RGAccelerationStructureDesc::Geometry::GeomType::Triangles
-                            ? GeometryType::Triangles : GeometryType::AABBs;
-                        if (geom.type == RGAccelerationStructureDesc::Geometry::GeomType::Triangles) {
-                            geomDesc.triangles.vertexBuffer = slotBuffers_[geom.vertexBuffer.id].get();
-                            geomDesc.triangles.vertexOffset = geom.vertexOffset;
-                            geomDesc.triangles.vertexCount = geom.vertexCount;
-                            geomDesc.triangles.vertexStride = geom.vertexStride;
-                            geomDesc.triangles.vertexFormat = geom.vertexFormat;
-                            geomDesc.triangles.indexBuffer = geom.indexBuffer.valid() ? slotBuffers_[geom.indexBuffer.id].get() : nullptr;
-                            geomDesc.triangles.indexOffset = geom.indexOffset;
-                            geomDesc.triangles.indexCount = geom.indexCount;
-                            geomDesc.triangles.indexType = geom.indexType;
-                            geomDesc.flags = geom.flags;
-                        } else {
-                            geomDesc.aabbs.buffer = geom.aabbsBuffer.valid() ? slotBuffers_[geom.aabbsBuffer.id].get() : nullptr;
-                            geomDesc.aabbs.offset = geom.aabbsOffset;
-                            geomDesc.aabbs.count = geom.aabbsCount;
-                            geomDesc.aabbs.stride = geom.aabbsStride;
-                            geomDesc.flags = geom.flags;
-                        }
-                        blasDesc.geometries.push_back(geomDesc);
-                    }
-                    slotAccelerationStructures_[slot] = device_->createAccelerationStructure(blasDesc).valueOr(nullptr);
-                } else {
-                    TLASDesc tlasDesc{};
-                    tlasDesc.name = resource.name.c_str();
-                    tlasDesc.buildFlags = resource.accelerationStructureDesc.buildFlags;
-                    for (const auto& inst : resource.accelerationStructureDesc.instances) {
-                        TLASInstanceDesc instDesc{};
-                        instDesc.blas = inst.blas.valid() ? slotAccelerationStructures_[inst.blas.id].get() : nullptr;
-                        instDesc.instanceIndex = inst.instanceIndex;
-                        instDesc.instanceContributionToHitGroupIndex = inst.instanceContributionToHitGroupIndex;
-                        instDesc.instanceMask = inst.instanceMask;
-                        std::memcpy(instDesc.transform, inst.transform, sizeof(inst.transform));
-                        instDesc.flags = inst.flags;
-                        tlasDesc.instances.push_back(instDesc);
-                    }
-                    slotAccelerationStructures_[slot] = device_->createAccelerationStructure(tlasDesc).valueOr(nullptr);
-                }
-            } else if (resource.shaderBindingTableDesc.pipeline || resource.shaderBindingTableDesc.size > 0) {
-                // Create shader binding table
-                ShaderBindingTableDesc sbtDesc{};
-                sbtDesc.pipeline = resource.shaderBindingTableDesc.pipeline;
-                sbtDesc.firstGroup = resource.shaderBindingTableDesc.firstGroup;
-                sbtDesc.groupCount = resource.shaderBindingTableDesc.groupCount;
-                sbtDesc.recordDataSize = resource.shaderBindingTableDesc.recordDataSize;
-                sbtDesc.recordData = resource.shaderBindingTableDesc.recordData;
-                sbtDesc.size = resource.shaderBindingTableDesc.size;
-                sbtDesc.shaderRecordStride = resource.shaderBindingTableDesc.shaderRecordStride;
-                sbtDesc.name = resource.name.c_str();
-                slotShaderBindingTables_[slot] = device_->createShaderBindingTable(sbtDesc).valueOr(nullptr);
-            } else {
-                BufferDesc bufferDesc{};
-                bufferDesc.size = resource.bufferDesc.size;
-                bufferDesc.usage = resource.bufferDesc.usage | BufferUsage::Storage;
-                bufferDesc.memory = MemoryUsage::GpuOnly;
-                slotBuffers_[slot] = device_->createBuffer(bufferDesc).valueOr(nullptr);
-            }
+    if (physicalResourcesCreated_) return;
+
+    // Resolve a handle to its physical resource through the alias slot. Never
+    // index slot arrays with raw resource ids: slot count can differ from
+    // resource count once aliasing is active.
+    auto resolveBuffer = [&](RGResourceHandle handle) -> IBuffer* {
+        if (!handle.valid() || handle.id >= resources_.size()) return nullptr;
+        const int32_t slot = resources_[handle.id].aliasSlot;
+        if (slot < 0 || static_cast<size_t>(slot) >= slotBuffers_.size()) return nullptr;
+        return slotBuffers_[static_cast<size_t>(slot)].get();
+    };
+    auto resolveAccelerationStructure = [&](RGResourceHandle handle) -> IAccelerationStructure* {
+        if (!handle.valid() || handle.id >= resources_.size()) return nullptr;
+        const int32_t slot = resources_[handle.id].aliasSlot;
+        if (slot < 0 || static_cast<size_t>(slot) >= slotAccelerationStructures_.size()) return nullptr;
+        return slotAccelerationStructures_[static_cast<size_t>(slot)].get();
+    };
+
+    const size_t slotCount = slotResource_.size();
+    slotTextures_.assign(slotCount, nullptr);
+    slotBuffers_.assign(slotCount, nullptr);
+    slotAccelerationStructures_.assign(slotCount, nullptr);
+    slotShaderBindingTables_.assign(slotCount, nullptr);
+
+    // Phase 1: textures and buffers, so acceleration structure builds below
+    // reference already-created physical storage.
+    for (size_t slot = 0; slot < slotCount; ++slot) {
+        const Resource& resource = resources_[static_cast<size_t>(slotResource_[slot])];
+        const int category = resourceCategory(resource);
+        if (category == 0) {
+            const RGTextureDesc& td = resource.textureDesc;
+            TextureDesc textureDesc{};
+            textureDesc.type = TextureType::Texture2D;
+            textureDesc.format = td.format;
+            textureDesc.extent = td.extent;
+            textureDesc.mipLevels = td.mipLevels;
+            textureDesc.arrayLayers = td.arrayLayers;
+            textureDesc.samples = td.samples;
+            textureDesc.usage = td.usage | ImageUsage::TransferDst;
+            slotTextures_[slot] = device_->createTexture(textureDesc).valueOr(nullptr);
+        } else if (category == 1) {
+            BufferDesc bufferDesc{};
+            bufferDesc.size = resource.bufferDesc.size;
+            bufferDesc.usage = resource.bufferDesc.usage | BufferUsage::Storage;
+            bufferDesc.memory = MemoryUsage::GpuOnly;
+            slotBuffers_[slot] = device_->createBuffer(bufferDesc).valueOr(nullptr);
         }
     }
 
-    RGFrame& frame = frame_;
-    frame.slots_.assign(resources_.size(), -1);
-    if (frame.textureViews_.empty()) {
-        for (size_t slot = 0; slot < slotTextures_.size(); ++slot) {
-            if (!slotTextures_[slot]) continue;
-            TextureViewDesc viewDesc{};
-            viewDesc.format = slotTextures_[slot]->desc().format;
-            viewDesc.aspect = formatIsDepthStencil(viewDesc.format) ? TextureAspect::DepthStencil : TextureAspect::Color;
-            frame.textureViews_.push_back(device_->createTextureView(slotTextures_[slot].get(), viewDesc).valueOr(nullptr));
+    // Phase 2a: bottom-level acceleration structures.
+    for (size_t slot = 0; slot < slotCount; ++slot) {
+        const Resource& resource = resources_[static_cast<size_t>(slotResource_[slot])];
+        if (resourceCategory(resource) != 2) continue;
+        const RGAccelerationStructureDesc& asDesc = resource.accelerationStructureDesc;
+        if (asDesc.type != RGAccelerationStructureDesc::Type::BottomLevel) continue;
+        BLASDesc blasDesc{};
+        blasDesc.name = resource.name.c_str();
+        blasDesc.buildFlags = asDesc.buildFlags;
+        for (const auto& geom : asDesc.geometries) {
+            BuildGeometryDesc geomDesc{};
+            geomDesc.type = geom.type == RGAccelerationStructureDesc::Geometry::GeomType::Triangles
+                ? GeometryType::Triangles : GeometryType::AABBs;
+            if (geom.type == RGAccelerationStructureDesc::Geometry::GeomType::Triangles) {
+                geomDesc.triangles.vertexBuffer = resolveBuffer(geom.vertexBuffer);
+                geomDesc.triangles.vertexOffset = geom.vertexOffset;
+                geomDesc.triangles.vertexCount = geom.vertexCount;
+                geomDesc.triangles.vertexStride = geom.vertexStride;
+                geomDesc.triangles.vertexFormat = geom.vertexFormat;
+                geomDesc.triangles.indexBuffer = resolveBuffer(geom.indexBuffer);
+                geomDesc.triangles.indexOffset = geom.indexOffset;
+                geomDesc.triangles.indexCount = geom.indexCount;
+                geomDesc.triangles.indexType = geom.indexType;
+                geomDesc.flags = geom.flags;
+            } else {
+                geomDesc.aabbs.buffer = resolveBuffer(geom.aabbsBuffer);
+                geomDesc.aabbs.offset = geom.aabbsOffset;
+                geomDesc.aabbs.count = geom.aabbsCount;
+                geomDesc.aabbs.stride = geom.aabbsStride;
+                geomDesc.flags = geom.flags;
+            }
+            blasDesc.geometries.push_back(geomDesc);
         }
-        frame.textures_ = slotTextures_;
-        frame.buffers_ = slotBuffers_;
-        frame.accelerationStructures_ = slotAccelerationStructures_;
-        frame.shaderBindingTables_ = slotShaderBindingTables_;
+        slotAccelerationStructures_[slot] = device_->createAccelerationStructure(blasDesc).valueOr(nullptr);
     }
+
+    // Phase 2b: top-level acceleration structures (after all BLAS exist).
+    for (size_t slot = 0; slot < slotCount; ++slot) {
+        const Resource& resource = resources_[static_cast<size_t>(slotResource_[slot])];
+        if (resourceCategory(resource) != 2) continue;
+        const RGAccelerationStructureDesc& asDesc = resource.accelerationStructureDesc;
+        if (asDesc.type != RGAccelerationStructureDesc::Type::TopLevel) continue;
+        TLASDesc tlasDesc{};
+        tlasDesc.name = resource.name.c_str();
+        tlasDesc.buildFlags = asDesc.buildFlags;
+        for (const auto& inst : asDesc.instances) {
+            TLASInstanceDesc instDesc{};
+            instDesc.blas = resolveAccelerationStructure(inst.blas);
+            instDesc.instanceIndex = inst.instanceIndex;
+            instDesc.instanceContributionToHitGroupIndex = inst.instanceContributionToHitGroupIndex;
+            instDesc.instanceMask = inst.instanceMask;
+            std::memcpy(instDesc.transform, inst.transform, sizeof(inst.transform));
+            instDesc.flags = inst.flags;
+            tlasDesc.instances.push_back(instDesc);
+        }
+        slotAccelerationStructures_[slot] = device_->createAccelerationStructure(tlasDesc).valueOr(nullptr);
+    }
+
+    // Phase 3: shader binding tables.
+    for (size_t slot = 0; slot < slotCount; ++slot) {
+        const Resource& resource = resources_[static_cast<size_t>(slotResource_[slot])];
+        if (resourceCategory(resource) != 3) continue;
+        const RGShaderBindingTableDesc& sbt = resource.shaderBindingTableDesc;
+        ShaderBindingTableDesc sbtDesc{};
+        sbtDesc.pipeline = sbt.pipeline;
+        sbtDesc.firstGroup = sbt.firstGroup;
+        sbtDesc.groupCount = sbt.groupCount;
+        sbtDesc.recordDataSize = sbt.recordDataSize;
+        sbtDesc.recordData = sbt.recordData;
+        sbtDesc.size = sbt.size;
+        sbtDesc.shaderRecordStride = sbt.shaderRecordStride;
+        sbtDesc.name = resource.name.c_str();
+        slotShaderBindingTables_[slot] = device_->createShaderBindingTable(sbtDesc).valueOr(nullptr);
+    }
+
+    RGFrame& frame = frame_;
+    for (size_t slot = 0; slot < slotCount; ++slot) {
+        if (!slotTextures_[slot]) continue;
+        TextureViewDesc viewDesc{};
+        viewDesc.format = slotTextures_[slot]->desc().format;
+        viewDesc.aspect = formatIsDepthStencil(viewDesc.format) ? TextureAspect::DepthStencil : TextureAspect::Color;
+        frame.textureViews_.push_back(device_->createTextureView(slotTextures_[slot].get(), viewDesc).valueOr(nullptr));
+    }
+    frame.slots_.assign(resources_.size(), -1);
     for (const auto& resource : resources_)
         frame.slots_[resource.handle.id] = resource.aliasSlot;
+    frame.textures_ = slotTextures_;
+    frame.buffers_ = slotBuffers_;
+    frame.accelerationStructures_ = slotAccelerationStructures_;
+    frame.shaderBindingTables_ = slotShaderBindingTables_;
+    physicalResourcesCreated_ = true;
 }
 
 void RenderGraph::recordPass(uint32_t passIndex, ICommandBuffer* cmd, Profiler* profiler) {
@@ -679,30 +770,35 @@ void RenderGraph::recordPass(uint32_t passIndex, ICommandBuffer* cmd, Profiler* 
     // Handle ray tracing pass types directly
     if (pass.type == PassType::BuildAccelerationStructure) {
         if (!pass.dstAS.valid() || !pass.scratch.valid()) return;
-        if (profiler) {
-            auto interval = profiler->gpuInterval(cmd, ("BuildAS: " + pass.name).c_str());
-            (void)interval;  // RAII scope
-        }
         IAccelerationStructure* dst = frame.accelerationStructure(pass.dstAS);
         IBuffer* scratch = frame.buffer(pass.scratch);
         IAccelerationStructure* src = pass.srcAS.valid() ? frame.accelerationStructure(pass.srcAS) : nullptr;
-        cmd->buildAccelerationStructure(dst, scratch, pass.scratchOffset, src);
+        if (profiler) {
+            // The interval scope must outlive the recorded command, otherwise
+            // both timestamps land adjacent and measure nothing.
+            auto interval = profiler->gpuInterval(cmd, ("BuildAS: " + pass.name).c_str());
+            cmd->buildAccelerationStructure(dst, scratch, pass.scratchOffset, src);
+        } else {
+            cmd->buildAccelerationStructure(dst, scratch, pass.scratchOffset, src);
+        }
         return;
     }
     if (pass.type == PassType::TraceRays) {
         if (!pass.pipeline || !pass.raygenSBT.valid() || !pass.missSBT.valid() ||
             !pass.hitSBT.valid() || !pass.accelerationStructure.valid()) return;
-        if (profiler) {
-            auto interval = profiler->gpuInterval(cmd, ("TraceRays: " + pass.name).c_str());
-            (void)interval;  // RAII scope
-        }
         IRayTracingPipeline* pipeline = pass.pipeline;
         IShaderBindingTable* raygenSBT = frame.shaderBindingTable(pass.raygenSBT);
         IShaderBindingTable* missSBT = frame.shaderBindingTable(pass.missSBT);
         IShaderBindingTable* hitSBT = frame.shaderBindingTable(pass.hitSBT);
         IShaderBindingTable* callableSBT = pass.callableSBT.valid() ? frame.shaderBindingTable(pass.callableSBT) : nullptr;
-        cmd->traceRays(pipeline, raygenSBT, missSBT, hitSBT, callableSBT,
-                       pass.width, pass.height, pass.dispatchDepth);
+        if (profiler) {
+            auto interval = profiler->gpuInterval(cmd, ("TraceRays: " + pass.name).c_str());
+            cmd->traceRays(pipeline, raygenSBT, missSBT, hitSBT, callableSBT,
+                           pass.width, pass.height, pass.dispatchDepth);
+        } else {
+            cmd->traceRays(pipeline, raygenSBT, missSBT, hitSBT, callableSBT,
+                           pass.width, pass.height, pass.dispatchDepth);
+        }
         return;
     }
 
@@ -768,34 +864,46 @@ void RenderGraph::execute(ICommandBuffer* cmd, Profiler* profiler) {
 Expected<void> RenderGraph::executeMultiQueue(Profiler* profiler) {
     if (!compiled_) return unexpected(Error::InvalidArgument);
     ensurePhysicalResources();
+    // Submit every queue group before waiting anywhere: groups run concurrently
+    // on their queues, synchronized by binary semaphores derived from the
+    // pass-level resource dependencies (compile() builds the group DAG). Groups
+    // are submitted in schedule order, so each waited semaphore is signaled by
+    // an already-submitted producer group.
     std::vector<CommandBufferPtr> commands;
     std::vector<FencePtr> fences;
-    size_t index = 0;
-    while (index < order_.size()) {
-        const QueueType queueType = passes_[order_[index]].queueType;
-        IQueue* queue = device_->getQueue(queueType);
+    std::vector<SemaphorePtr> done;
+    for (size_t groupIndex = 0; groupIndex < queueGroups_.size(); ++groupIndex) {
+        const QueueGroup& group = queueGroups_[groupIndex];
+        IQueue* queue = device_->getQueue(group.queueType);
         if (!queue) return unexpected(Error::NotSupported);
-        auto cmd = device_->createCommandBuffer(queueType);
+        auto cmd = device_->createCommandBuffer(group.queueType);
         auto fence = device_->createFence();
-        if (!cmd || !fence) return unexpected(Error::OutOfMemory);
-        // A fence from the previous group makes writes visible; barriers in this
-        // queue must only use stages supported by that queue family.
+        auto signal = device_->createSemaphore();
+        if (!cmd || !fence || !signal) return unexpected(Error::OutOfMemory);
+        // Barriers in this queue must only use stages supported by that queue family.
         stateTracker_.reset();
         cmd.value()->begin(CommandBufferUsage::OneTimeSubmit);
-        while (index < order_.size() && passes_[order_[index]].queueType == queueType) {
-            recordPass(order_[index], cmd.value().get(), profiler);
-            ++index;
-        }
+        for (uint32_t passIndex : group.passes)
+            recordPass(passIndex, cmd.value().get(), profiler);
         stateTracker_.flush(cmd.value().get());
         cmd.value()->end();
         SubmitDesc submit{};
         submit.commandBuffers = {cmd.value().get()};
         submit.fence = fence.value().get();
+        submit.waitStages.assign(group.dependsOn.size(), Flags<PipelineStage>(PipelineStage::TopOfPipe));
+        for (uint32_t dep : group.dependsOn) {
+            if (dep >= groupIndex) return unexpected(Error::ValidationFailed);
+            submit.waitSemaphores.push_back(done[dep].get());
+        }
+        submit.signalSemaphores = {signal.value().get()};
         queue->submit(submit);
-        if (!fence.value()->wait(UINT64_MAX)) return unexpected(Error::Timeout);
         commands.push_back(std::move(cmd.value()));
         fences.push_back(std::move(fence.value()));
+        done.push_back(std::move(signal.value()));
     }
+    // All groups are in flight; wait once at the end of the frame.
+    for (auto& fence : fences)
+        if (!fence->wait(UINT64_MAX)) return unexpected(Error::Timeout);
     return Expected<void>{};
 }
 
@@ -857,19 +965,21 @@ Profiler::CpuScope::~CpuScope() {
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - entry.start).count();
     entry.open = false;
-    auto& results = profiler_->results_;
-    auto it = std::find_if(results.begin(), results.end(), [&](const ProfileScopeResult& r) {
-        return r.name == entry.name;
-    });
-    if (it == results.end()) {
+    ProfileScopeResult& result = profiler_->mergeResult(entry.name);
+    result.cpuMilliseconds = ms;
+    result.hasGpuTime = false;
+}
+
+ProfileScopeResult& Profiler::mergeResult(const std::string& name) {
+    auto it = resultIndex_.find(name);
+    if (it == resultIndex_.end()) {
         ProfileScopeResult result{};
-        result.name = entry.name;
-        result.cpuMilliseconds = ms;
-        results.push_back(std::move(result));
-    } else {
-        it->cpuMilliseconds = ms;
-        it->hasGpuTime = false;
+        result.name = name;
+        resultIndex_.emplace(name, results_.size());
+        results_.push_back(std::move(result));
+        return results_.back();
     }
+    return results_[it->second];
 }
 
 void Profiler::beginFrame() noexcept {
@@ -881,11 +991,16 @@ void Profiler::beginFrame() noexcept {
     frameOpen_ = true;
 }
 
-void Profiler::timestamp(ICommandBuffer* cmd, const char* label) noexcept {
-    if (!cmd || !queryPool_ || queryCursor_ >= maxTimestamps_) return;
+uint32_t Profiler::writeTimestampIndex(ICommandBuffer* cmd) noexcept {
+    if (!cmd || !queryPool_ || queryCursor_ >= maxTimestamps_) return ~0u;
     cmd->writeTimestamp(queryPool_.get(), queryCursor_);
-    gpuEntries_.push_back({label ? label : "timestamp", queryCursor_});
-    ++queryCursor_;
+    return queryCursor_++;
+}
+
+void Profiler::timestamp(ICommandBuffer* cmd, const char* label) noexcept {
+    const uint32_t index = writeTimestampIndex(cmd);
+    if (index == ~0u) return;
+    gpuEntries_.push_back({label ? label : "timestamp", index, 0, true});
 }
 
 void Profiler::endFrame(ICommandBuffer*, IQueue* queue) noexcept {
@@ -895,45 +1010,26 @@ void Profiler::endFrame(ICommandBuffer*, IQueue* queue) noexcept {
     if (queryPool_ && queryCursor_ > 0) {
         std::vector<uint64_t> timestamps(queryCursor_);
         if (queryPool_->getResults(timestamps.data(), queryCursor_)) {
-            // Process interval-based entries (where queryEnd is set)
+            // Process interval-based entries (both timestamps recorded)
             for (size_t i = 0; i < gpuEntries_.size(); ++i) {
-                if (gpuEntries_[i].queryEnd > gpuEntries_[i].queryStart) {
+                if (gpuEntries_[i].valid && gpuEntries_[i].queryEnd > gpuEntries_[i].queryStart) {
                     const double ms = static_cast<double>(
                         timestamps[gpuEntries_[i].queryEnd] -
                         timestamps[gpuEntries_[i].queryStart]) / 1e6;
-                    auto it = std::find_if(results_.begin(), results_.end(), [&](const ProfileScopeResult& r) {
-                        return r.name == gpuEntries_[i].label;
-                    });
-                    if (it == results_.end()) {
-                        ProfileScopeResult result{};
-                        result.name = gpuEntries_[i].label;
-                        result.gpuMilliseconds = ms;
-                        result.hasGpuTime = true;
-                        results_.push_back(std::move(result));
-                    } else {
-                        it->gpuMilliseconds = ms;
-                        it->hasGpuTime = true;
-                    }
+                    ProfileScopeResult& result = mergeResult(gpuEntries_[i].label);
+                    result.gpuMilliseconds = ms;
+                    result.hasGpuTime = true;
                 }
             }
             // Legacy consecutive timestamp pairing (for backward compatibility)
             for (size_t i = 1; i < gpuEntries_.size(); ++i) {
-                if (gpuEntries_[i].queryEnd == 0 && gpuEntries_[i - 1].queryEnd == 0) {
+                if (gpuEntries_[i].valid && gpuEntries_[i].queryEnd == 0 &&
+                    gpuEntries_[i - 1].valid && gpuEntries_[i - 1].queryEnd == 0) {
                     const double ms = static_cast<double>(timestamps[gpuEntries_[i].queryStart] -
                                                           timestamps[gpuEntries_[i - 1].queryStart]) / 1e6;
-                    auto it = std::find_if(results_.begin(), results_.end(), [&](const ProfileScopeResult& r) {
-                        return r.name == gpuEntries_[i].label;
-                    });
-                    if (it == results_.end()) {
-                        ProfileScopeResult result{};
-                        result.name = gpuEntries_[i].label;
-                        result.gpuMilliseconds = ms;
-                        result.hasGpuTime = true;
-                        results_.push_back(std::move(result));
-                    } else {
-                        it->gpuMilliseconds = ms;
-                        it->hasGpuTime = true;
-                    }
+                    ProfileScopeResult& result = mergeResult(gpuEntries_[i].label);
+                    result.gpuMilliseconds = ms;
+                    result.hasGpuTime = true;
                 }
             }
         }
@@ -944,20 +1040,28 @@ void Profiler::clear() noexcept {
     cpuEntries_.clear();
     gpuEntries_.clear();
     results_.clear();
+    resultIndex_.clear();
     queryCursor_ = 0;
 }
 
 Profiler::GpuIntervalScope::GpuIntervalScope(Profiler* profiler, ICommandBuffer* cmd, const char* name) noexcept
-    : profiler_(profiler), cmd_(cmd), index_(profiler->gpuEntries_.size()) {
+    : profiler_(profiler), cmd_(cmd), index_(static_cast<size_t>(-1)) {
     if (!profiler_ || !cmd_ || !profiler_->queryPool_) return;
-    profiler_->timestamp(cmd_, name);
-    profiler_->gpuEntries_.back().queryEnd = profiler_->queryCursor_;
+    const uint32_t start = profiler_->writeTimestampIndex(cmd_);
+    if (start == ~0u) return;
+    // queryEnd stays 0 until the destructor records the closing timestamp;
+    // pairing is explicit, so nested or interleaved timestamps stay correct.
+    profiler_->gpuEntries_.push_back({name ? name : "scope", start, 0, false});
+    index_ = profiler_->gpuEntries_.size() - 1;
 }
 
 Profiler::GpuIntervalScope::~GpuIntervalScope() {
-    if (!profiler_ || !cmd_ || !profiler_->queryPool_ || index_ >= profiler_->gpuEntries_.size()) return;
-    profiler_->timestamp(cmd_, profiler_->gpuEntries_[index_].label.c_str());
-    // Note: The actual interval calculation happens in endFrame() where we resolve the timestamps
+    if (!profiler_ || !cmd_ || index_ == static_cast<size_t>(-1) || index_ >= profiler_->gpuEntries_.size()) return;
+    GpuEntry& entry = profiler_->gpuEntries_[index_];
+    const uint32_t end = profiler_->writeTimestampIndex(cmd_);
+    if (end == ~0u) return;
+    entry.queryEnd = end;
+    entry.valid = true;
 }
 
 Profiler::GpuIntervalScope Profiler::gpuInterval(ICommandBuffer* cmd, const char* name) noexcept {
