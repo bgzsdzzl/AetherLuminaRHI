@@ -2064,10 +2064,20 @@ private:
 // ---------------------------------------------------------------------------
 class D3D12Queue final : public IQueue {
 public:
-    D3D12Queue(DeviceStatePtr state, ComPtr<ID3D12CommandQueue> queue)
-        : state_(std::move(state)), queue_(std::move(queue)) {}
+    D3D12Queue(DeviceStatePtr state, ComPtr<ID3D12CommandQueue> queue,
+               QueueType type = QueueType::Graphics)
+        : state_(std::move(state)), queue_(std::move(queue)), type_(type) {}
     void submit(const SubmitDesc& desc) noexcept override {
         if (!queue_) return;
+        // Binary-semaphore semantics on top of the queue's native fence ops:
+        // waits are enqueued before the command lists, signals after them.
+        // Producers submit earlier in schedule order, so waitValue() already
+        // observes the value the producer's signal() publishes.
+        for (auto* s : desc.waitSemaphores) {
+            if (!s) continue;
+            auto* sem = static_cast<D3D12Semaphore*>(s);
+            queue_->Wait(sem->fence(), sem->waitValue());
+        }
         std::vector<ID3D12CommandList*> lists;
         for (auto* cb : desc.commandBuffers) {
             if (!cb) continue;
@@ -2077,6 +2087,11 @@ public:
         }
         if (!lists.empty()) {
             queue_->ExecuteCommandLists(static_cast<UINT>(lists.size()), lists.data());
+        }
+        for (auto* s : desc.signalSemaphores) {
+            if (!s) continue;
+            auto* sem = static_cast<D3D12Semaphore*>(s);
+            queue_->Signal(sem->fence(), sem->signal());
         }
         if (desc.fence) {
             auto* d3dFence = static_cast<D3D12Fence*>(desc.fence);
@@ -2095,7 +2110,7 @@ public:
             state_->submitSyncFence->Signal(state_->submitSyncFenceValue);
         }
     }
-    QueueType type() const noexcept override { return QueueType::Graphics; }
+    QueueType type() const noexcept override { return type_; }
     uint32_t familyIndex() const noexcept override { return 0; }
     void waitIdle() noexcept override {
         if (queue_) {
@@ -2115,6 +2130,7 @@ public:
 private:
     DeviceStatePtr state_;
     ComPtr<ID3D12CommandQueue> queue_;
+    QueueType type_ = QueueType::Graphics;
 };
 
 // ---------------------------------------------------------------------------
@@ -2242,7 +2258,7 @@ public:
             queueDesc.NodeMask = 0;
             ComPtr<ID3D12CommandQueue> queue;
             if (SUCCEEDED(state_->device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue)))) {
-                queues_[i] = std::make_shared<D3D12Queue>(state_, queue);
+                queues_[i] = std::make_shared<D3D12Queue>(state_, queue, static_cast<QueueType>(i));
             }
         }
         state_->directQueue = queues_[0] ? queues_[0]->queue() : nullptr;
