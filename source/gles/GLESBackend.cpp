@@ -207,6 +207,7 @@ static constexpr GLenum ALREADY_SIGNALED = 0x911A;
 static constexpr GLenum TIMEOUT_EXPIRED = 0x911B;
 static constexpr GLenum QUERY_RESULT = 0x8866;
 static constexpr GLenum QUERY_RESULT_AVAILABLE = 0x8867;
+static constexpr GLenum GL_QUERY_RESULT = 0x8866;  // GL_QUERY_RESULT spelling used by shared code
 static constexpr GLenum TIMESTAMP = 0x8E28;
 static constexpr GLenum MAX_TEXTURE_SIZE = 0x0D33;
 static constexpr GLenum MAX_COMPUTE_WORK_GROUP_SIZE = 0x91BF;
@@ -226,7 +227,6 @@ using EGLContext = void*;
 using EGLConfig = void*;
 using EGLint = int;
 typedef EGLSurface (*EGLProcCreatePbufferSurface)(EGLDisplay, EGLConfig, const EGLint*);
-using EGLint = int;
 typedef unsigned int EGLenum;
 typedef unsigned int EGLBoolean;
 static constexpr EGLDisplay EGL_NO_DISPLAY = nullptr;
@@ -234,6 +234,8 @@ static constexpr EGLSurface EGL_NO_SURFACE = nullptr;
 static constexpr EGLContext EGL_NO_CONTEXT = nullptr;
 static constexpr EGLConfig EGL_NO_CONFIG = nullptr;
 static constexpr EGLint EGL_NONE = 0x3000;
+static constexpr EGLint EGL_WIDTH = 0x3057;
+static constexpr EGLint EGL_HEIGHT = 0x3056;
 static constexpr EGLint EGL_RED_SIZE = 0x3024;
 static constexpr EGLint EGL_GREEN_SIZE = 0x3023;
 static constexpr EGLint EGL_BLUE_SIZE = 0x3022;
@@ -267,6 +269,7 @@ static EGLProcMakeCurrent egl_MakeCurrent = nullptr;
 [[maybe_unused]] static EGLProcSwapBuffers egl_SwapBuffers = nullptr;
 [[maybe_unused]] static EGLProcDestroySurface egl_DestroySurface = nullptr;
 [[maybe_unused]] static EGLProcCreateWindowSurface egl_CreateWindowSurface = nullptr;
+static EGLProcCreatePbufferSurface egl_CreatePbufferSurface = nullptr;
 static EGLProcBindAPI egl_BindAPI = nullptr;
 [[maybe_unused]] static EGLProcGetError egl_GetError = nullptr;
 [[maybe_unused]] static EGLProcQueryString egl_QueryString = nullptr;
@@ -456,6 +459,7 @@ static bool loadEgl() noexcept {
     egl_SwapBuffers = &eglSwapBuffers;
     egl_DestroySurface = &eglDestroySurface;
     egl_CreateWindowSurface = reinterpret_cast<EGLProcCreateWindowSurface>(&eglCreateWindowSurface);
+    egl_CreatePbufferSurface = reinterpret_cast<EGLProcCreatePbufferSurface>(&eglCreatePbufferSurface);
     egl_BindAPI = &eglBindAPI;
     egl_GetError = &eglGetError;
     egl_QueryString = &eglQueryString;
@@ -475,6 +479,7 @@ static bool loadEgl() noexcept {
     egl_SwapBuffers = (EGLProcSwapBuffers)loadEglProc(g_eglLib, "eglSwapBuffers");
     egl_DestroySurface = (EGLProcDestroySurface)loadEglProc(g_eglLib, "eglDestroySurface");
     egl_CreateWindowSurface = (EGLProcCreateWindowSurface)loadEglProc(g_eglLib, "eglCreateWindowSurface");
+    egl_CreatePbufferSurface = (EGLProcCreatePbufferSurface)loadEglProc(g_eglLib, "eglCreatePbufferSurface");
     egl_BindAPI = (EGLProcBindAPI)loadEglProc(g_eglLib, "eglBindAPI");
     egl_GetError = (EGLProcGetError)loadEglProc(g_eglLib, "eglGetError");
     egl_QueryString = (EGLProcQueryString)loadEglProc(g_eglLib, "eglQueryString");
@@ -591,6 +596,195 @@ namespace { inline void glQueryCounter(GLuint, GLenum) {} }
 #define gles_Viewport glViewport
 #define RHI_GLES_LOAD(ret, name, params)
 #define loadGlesProcs() true
+#else
+// Desktop (Windows/Linux): every GLES function is a runtime-resolved pointer.
+// Same gles_<Name> spellings as the Android aliases above, so call sites
+// are platform-independent.
+// GLES function-pointer variables (defined by RHI_GLES_LOAD in loadGlesProcs).
+static GLESProcGenBuffers               gles_GenBuffers = nullptr;
+static GLESProcBindBuffer               gles_BindBuffer = nullptr;
+static GLESProcBufferData               gles_BufferData = nullptr;
+static GLESProcBufferSubData            gles_BufferSubData = nullptr;
+static GLESProcMapBufferRange           gles_MapBufferRange = nullptr;
+static GLESProcUnmapBuffer              gles_UnmapBuffer = nullptr;
+static GLESProcDeleteBuffers            gles_DeleteBuffers = nullptr;
+static GLESProcGenTextures              gles_GenTextures = nullptr;
+static GLESProcBindTexture              gles_BindTexture = nullptr;
+static GLESProcTexStorage2D             gles_TexStorage2D = nullptr;
+static GLESProcTexImage2D               gles_TexImage2D = nullptr;
+static GLESProcTexSubImage2D            gles_TexSubImage2D = nullptr;
+static GLESProcReadPixels               gles_ReadPixels = nullptr;
+static GLESProcPixelStorei              gles_PixelStorei = nullptr;
+static GLESProcGetError                 gles_GetError = nullptr;
+static GLESProcDeleteTextures           gles_DeleteTextures = nullptr;
+static GLESProcTexParameteri            gles_TexParameteri = nullptr;
+static GLESProcGenFramebuffers          gles_GenFramebuffers = nullptr;
+static GLESProcBindFramebuffer          gles_BindFramebuffer = nullptr;
+static GLESProcFramebufferTexture2D     gles_FramebufferTexture2D = nullptr;
+static GLESProcDeleteFramebuffers       gles_DeleteFramebuffers = nullptr;
+static GLESProcGenRenderbuffers         gles_GenRenderbuffers = nullptr;
+static GLESProcBindRenderbuffer         gles_BindRenderbuffer = nullptr;
+static GLESProcRenderbufferStorage      gles_RenderbufferStorage = nullptr;
+static GLESProcFramebufferRenderbuffer  gles_FramebufferRenderbuffer = nullptr;
+static GLESProcDeleteRenderbuffers      gles_DeleteRenderbuffers = nullptr;
+static GLESProcCheckFramebufferStatus   gles_CheckFramebufferStatus = nullptr;
+static GLESProcGenVertexArrays          gles_GenVertexArrays = nullptr;
+static GLESProcBindVertexArray          gles_BindVertexArray = nullptr;
+static GLESProcDeleteVertexArrays       gles_DeleteVertexArrays = nullptr;
+static GLESProcVertexAttribPointer      gles_VertexAttribPointer = nullptr;
+static GLESProcEnableVertexAttribArray  gles_EnableVertexAttribArray = nullptr;
+static GLESProcDisableVertexAttribArray gles_DisableVertexAttribArray = nullptr;
+static GLESProcCreateShader             gles_CreateShader = nullptr;
+static GLESProcShaderSource             gles_ShaderSource = nullptr;
+static GLESProcCompileShader            gles_CompileShader = nullptr;
+static GLESProcGetShaderiv              gles_GetShaderiv = nullptr;
+static GLESProcGetShaderInfoLog         gles_GetShaderInfoLog = nullptr;
+static GLESProcDeleteShader             gles_DeleteShader = nullptr;
+static GLESProcCreateProgram            gles_CreateProgram = nullptr;
+static GLESProcAttachShader             gles_AttachShader = nullptr;
+static GLESProcLinkProgram              gles_LinkProgram = nullptr;
+static GLESProcGetProgramiv             gles_GetProgramiv = nullptr;
+static GLESProcGetProgramInfoLog        gles_GetProgramInfoLog = nullptr;
+static GLESProcDeleteProgram            gles_DeleteProgram = nullptr;
+static GLESProcUseProgram               gles_UseProgram = nullptr;
+static GLESProcClear                    gles_Clear = nullptr;
+static GLESProcClearColor               gles_ClearColor = nullptr;
+static GLESProcViewport                 gles_Viewport = nullptr;
+static GLESProcScissor                  gles_Scissor = nullptr;
+static GLESProcDrawArrays               gles_DrawArrays = nullptr;
+static GLESProcDrawElements             gles_DrawElements = nullptr;
+static GLESProcDispatchCompute          gles_DispatchCompute = nullptr;
+static GLESProcDrawArraysIndirect       gles_DrawArraysIndirect = nullptr;
+static GLESProcDrawElementsIndirect     gles_DrawElementsIndirect = nullptr;
+static GLESProcDispatchComputeIndirect  gles_DispatchComputeIndirect = nullptr;
+static GLESProcBindBufferBase           gles_BindBufferBase = nullptr;
+static GLESProcBindBufferRange          gles_BindBufferRange = nullptr;
+static GLESProcActiveTexture            gles_ActiveTexture = nullptr;
+static GLESProcGenQueries               gles_GenQueries = nullptr;
+static GLESProcDeleteQueries            gles_DeleteQueries = nullptr;
+static GLESProcBeginQuery               gles_BeginQuery = nullptr;
+static GLESProcEndQuery                 gles_EndQuery = nullptr;
+static GLESProcQueryCounter             gles_QueryCounter = nullptr;
+static GLESProcGetQueryObjectiv         gles_GetQueryObjectiv = nullptr;
+static GLESProcGetQueryObjectuiv        gles_GetQueryObjectuiv = nullptr;
+static GLESProcGetQueryObjectui64v      gles_GetQueryObjectui64v = nullptr;
+static GLESProcFenceSync                gles_FenceSync = nullptr;
+static GLESProcClientWaitSync           gles_ClientWaitSync = nullptr;
+static GLESProcDeleteSync               gles_DeleteSync = nullptr;
+static GLESProcGetString                gles_GetString = nullptr;
+static GLESProcGetIntegerv              gles_GetIntegerv = nullptr;
+static GLESProcEnable                   gles_Enable = nullptr;
+static GLESProcDisable                  gles_Disable = nullptr;
+static GLESProcCullFace                 gles_CullFace = nullptr;
+static GLESProcFrontFace                gles_FrontFace = nullptr;
+static GLESProcPolygonMode              gles_PolygonMode = nullptr;
+static GLESProcDepthFunc                gles_DepthFunc = nullptr;
+static GLESProcDepthMask                gles_DepthMask = nullptr;
+static GLESProcBlendFuncSeparate        gles_BlendFuncSeparate = nullptr;
+static GLESProcBlendEquationSeparate    gles_BlendEquationSeparate = nullptr;
+static GLESProcGetUniformLocation       gles_GetUniformLocation = nullptr;
+static GLESProcUniform1f                gles_Uniform1f = nullptr;
+static GLESProcUniform1i                gles_Uniform1i = nullptr;
+static GLESProcUniform2f                gles_Uniform2f = nullptr;
+static GLESProcUniform3f                gles_Uniform3f = nullptr;
+static GLESProcUniform4f                gles_Uniform4f = nullptr;
+static GLESProcUniformMatrix4fv         gles_UniformMatrix4fv = nullptr;
+#define RHI_GLES_LOAD(ret, name, params)                                       \
+    do {                                                                       \
+        gles_##name = (ret(*)params)loadGlesProcAddress("gl" #name);           \
+        if (!gles_##name) return false;                                        \
+    } while (0);
+static bool loadGlesProcs() noexcept {
+    RHI_GLES_LOAD(void, GenBuffers, (GLsizei, GLuint*));
+    RHI_GLES_LOAD(void, BindBuffer, (GLenum, GLuint));
+    RHI_GLES_LOAD(void, BufferData, (GLenum, GLsizeiptr, const void*, GLenum));
+    RHI_GLES_LOAD(void, BufferSubData, (GLenum, GLintptr, GLsizeiptr, const void*));
+    RHI_GLES_LOAD(void*, MapBufferRange, (GLenum, GLintptr, GLsizeiptr, GLbitfield));
+    RHI_GLES_LOAD(GLboolean, UnmapBuffer, (GLenum));
+    RHI_GLES_LOAD(void, DeleteBuffers, (GLsizei, const GLuint*));
+    RHI_GLES_LOAD(void, GenTextures, (GLsizei, GLuint*));
+    RHI_GLES_LOAD(void, BindTexture, (GLenum, GLuint));
+    RHI_GLES_LOAD(void, TexStorage2D, (GLenum, GLsizei, GLenum, GLsizei, GLsizei));
+    RHI_GLES_LOAD(void, TexImage2D, (GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*));
+    RHI_GLES_LOAD(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*));
+    RHI_GLES_LOAD(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*));
+    RHI_GLES_LOAD(void, PixelStorei, (GLenum, GLint));
+    RHI_GLES_LOAD(GLenum, GetError, (void));
+    RHI_GLES_LOAD(void, DeleteTextures, (GLsizei, const GLuint*));
+    RHI_GLES_LOAD(void, TexParameteri, (GLenum, GLenum, GLint));
+    RHI_GLES_LOAD(void, GenFramebuffers, (GLsizei, GLuint*));
+    RHI_GLES_LOAD(void, BindFramebuffer, (GLenum, GLuint));
+    RHI_GLES_LOAD(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint));
+    RHI_GLES_LOAD(void, DeleteFramebuffers, (GLsizei, const GLuint*));
+    RHI_GLES_LOAD(void, GenRenderbuffers, (GLsizei, GLuint*));
+    RHI_GLES_LOAD(void, BindRenderbuffer, (GLenum, GLuint));
+    RHI_GLES_LOAD(void, RenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei));
+    RHI_GLES_LOAD(void, FramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint));
+    RHI_GLES_LOAD(void, DeleteRenderbuffers, (GLsizei, const GLuint*));
+    RHI_GLES_LOAD(GLenum, CheckFramebufferStatus, (GLenum));
+    RHI_GLES_LOAD(void, GenVertexArrays, (GLsizei, GLuint*));
+    RHI_GLES_LOAD(void, BindVertexArray, (GLuint));
+    RHI_GLES_LOAD(void, DeleteVertexArrays, (GLsizei, const GLuint*));
+    RHI_GLES_LOAD(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*));
+    RHI_GLES_LOAD(void, EnableVertexAttribArray, (GLuint));
+    RHI_GLES_LOAD(void, DisableVertexAttribArray, (GLuint));
+    RHI_GLES_LOAD(GLuint, CreateShader, (GLenum));
+    RHI_GLES_LOAD(void, ShaderSource, (GLuint, GLsizei, const GLchar* const*, const GLint*));
+    RHI_GLES_LOAD(void, CompileShader, (GLuint));
+    RHI_GLES_LOAD(void, GetShaderiv, (GLuint, GLenum, GLint*));
+    RHI_GLES_LOAD(void, GetShaderInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*));
+    RHI_GLES_LOAD(void, DeleteShader, (GLuint));
+    RHI_GLES_LOAD(GLuint, CreateProgram, (void));
+    RHI_GLES_LOAD(void, AttachShader, (GLuint, GLuint));
+    RHI_GLES_LOAD(void, LinkProgram, (GLuint));
+    RHI_GLES_LOAD(void, GetProgramiv, (GLuint, GLenum, GLint*));
+    RHI_GLES_LOAD(void, GetProgramInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*));
+    RHI_GLES_LOAD(void, DeleteProgram, (GLuint));
+    RHI_GLES_LOAD(void, UseProgram, (GLuint));
+    RHI_GLES_LOAD(void, Clear, (GLbitfield));
+    RHI_GLES_LOAD(void, ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat));
+    RHI_GLES_LOAD(void, Viewport, (GLint, GLint, GLsizei, GLsizei));
+    RHI_GLES_LOAD(void, Scissor, (GLint, GLint, GLsizei, GLsizei));
+    RHI_GLES_LOAD(void, DrawArrays, (GLenum, GLint, GLsizei));
+    RHI_GLES_LOAD(void, DrawElements, (GLenum, GLsizei, GLenum, const void*));
+    RHI_GLES_LOAD(void, DispatchCompute, (GLuint, GLuint, GLuint));
+    RHI_GLES_LOAD(void, DrawArraysIndirect, (GLenum, const void*));
+    RHI_GLES_LOAD(void, DrawElementsIndirect, (GLenum, GLenum, const void*));
+    RHI_GLES_LOAD(void, DispatchComputeIndirect, (const void*));
+    RHI_GLES_LOAD(void, BindBufferBase, (GLenum, GLuint, GLuint));
+    RHI_GLES_LOAD(void, BindBufferRange, (GLenum, GLuint, GLuint, GLintptr, GLsizeiptr));
+    RHI_GLES_LOAD(void, ActiveTexture, (GLenum));
+    RHI_GLES_LOAD(void, GenQueries, (GLsizei, GLuint*));
+    RHI_GLES_LOAD(void, DeleteQueries, (GLsizei, const GLuint*));
+    RHI_GLES_LOAD(void, BeginQuery, (GLenum, GLuint));
+    RHI_GLES_LOAD(void, EndQuery, (GLenum));
+    RHI_GLES_LOAD(void, QueryCounter, (GLuint, GLenum));
+    RHI_GLES_LOAD(void, GetQueryObjectiv, (GLuint, GLenum, GLint*));
+    RHI_GLES_LOAD(void, GetQueryObjectuiv, (GLuint, GLenum, GLuint*));
+    RHI_GLES_LOAD(void, GetQueryObjectui64v, (GLuint, GLenum, GLuint64*));
+    RHI_GLES_LOAD(GLsync, FenceSync, (GLenum, GLbitfield));
+    RHI_GLES_LOAD(GLenum, ClientWaitSync, (GLsync, GLbitfield, GLuint64));
+    RHI_GLES_LOAD(void, DeleteSync, (GLsync));
+    RHI_GLES_LOAD(const GLubyte*, GetString, (GLenum));
+    RHI_GLES_LOAD(void, GetIntegerv, (GLenum, GLint*));
+    RHI_GLES_LOAD(void, Enable, (GLenum));
+    RHI_GLES_LOAD(void, Disable, (GLenum));
+    RHI_GLES_LOAD(void, CullFace, (GLenum));
+    RHI_GLES_LOAD(void, FrontFace, (GLenum));
+    RHI_GLES_LOAD(void, PolygonMode, (GLenum, GLenum));
+    RHI_GLES_LOAD(void, DepthFunc, (GLenum));
+    RHI_GLES_LOAD(void, DepthMask, (GLboolean));
+    RHI_GLES_LOAD(void, BlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum));
+    RHI_GLES_LOAD(void, BlendEquationSeparate, (GLenum, GLenum));
+    RHI_GLES_LOAD(GLint, GetUniformLocation, (GLuint, const GLchar*));
+    RHI_GLES_LOAD(void, Uniform1f, (GLint, GLfloat));
+    RHI_GLES_LOAD(void, Uniform1i, (GLint, GLint));
+    RHI_GLES_LOAD(void, Uniform2f, (GLint, GLfloat, GLfloat));
+    RHI_GLES_LOAD(void, Uniform3f, (GLint, GLfloat, GLfloat, GLfloat));
+    RHI_GLES_LOAD(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat));
+    RHI_GLES_LOAD(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*));
+    return true;
+}
 #endif
 
 #undef RHI_GLES_LOAD
@@ -1467,11 +1661,12 @@ public:
             pbCfg = pbCfgs[0];
         }
         EGLSurface pbSurface = EGL_NO_SURFACE;
-        if (pbCfg) {
-            // Direct-linked eglCreatePbufferSurface (no SURFACE_TYPE attr in
-            // the config query, which crashes this goldfish image).
+        if (pbCfg && egl_CreatePbufferSurface) {
+            // Always create a pbuffer (no SURFACE_TYPE attr in the config
+            // query, which crashes this goldfish image); resolved through the
+            // proc pointer so desktop runtime-loaded EGL works too.
             const EGLint pbsizeAttribs[] = { EGL_WIDTH, 64, EGL_HEIGHT, 64, EGL_NONE };
-            pbSurface = eglCreatePbufferSurface(eglDisplay, pbCfg, pbsizeAttribs);
+            pbSurface = egl_CreatePbufferSurface(eglDisplay, pbCfg, pbsizeAttribs);
         }
         if (pbSurface == EGL_NO_SURFACE ||
             !egl_MakeCurrent(eglDisplay, pbSurface, pbSurface, eglContext)) {

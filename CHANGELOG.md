@@ -38,6 +38,7 @@
 - **RenderGraph compile 复杂度**：依赖构建改为 per-resource `lastWriter`/`lastReader` 表（消除原 O(P²×R) 全对扫描，整体近似线性于 touch 总数；顺带修复"第二次写之后才读"的 pass 只依赖首个 producer 的数据竞争隐患）；拓扑排序 sort+erase 换最小堆（保持最小 id 优先的稳定序）；`Profiler` CPU/GPU 结果合并走哈希索引 `mergeResult`（原先每个 scope 关闭都线性扫描 results_）。
 
 ### 修复
+- **GLES 桌面构建修复**：`99435af` 的安卓直连改造误删了桌面运行时加载半边（`gles_*` 函数指针声明与 `loadGlesProcs()`），MinGW/MSVC 桌面构建全挂、仅 Android 正常；现恢复为 `#else` 分支（88 个运行时解析指针 + 加载函数，顺带修复 X-macro 查询名缺 `gl` 前缀的潜在 bug——原查询 `eglGetProcAddress("GenBuffers")` 恒空），补桌面常量 `EGL_WIDTH`/`EGL_HEIGHT`/`GL_QUERY_RESULT`，清理重复的 `using EGLint`；新增 `egl_CreatePbufferSurface` 函数指针，模拟器 pbuffer 预热路径在桌面动态加载 EGL 下同样可用（EGL 1.0 无此入口时守卫跳过）。
 - **RenderGraph 别名与光追资源索引**：`ensurePhysicalResources` 改分阶段创建（纹理/缓冲 → BLAS → TLAS → SBT），AS 几何与 TLAS 实例经 `aliasSlot` 解析物理资源（原先误用 resource id 索引槽位数组，别名激活时引用错位乃至越界）；新增 `physicalResourcesCreated_` 标志（纯 AS/SBT 图形原先每次 `execute` 重复创建资源）；`compatible()` 按资源类别（Texture/Buffer/AS/SBT）分组，AS/SBT 不再与 buffer 共享别名槽（原先槽内只实例化最后一个资源）。
 - **RenderGraph GPU 计时区间**：`recordPass` 中 BuildAS/TraceRays 的 `GpuIntervalScope` 现包住实际命令调用（原先 scope 即建即毁，begin/end 时间戳相邻，GPU 时间恒为空）；`GpuIntervalScope` 改为显式 start/end query 配对（嵌套或交错 timestamp 不再错配），`GpuEntry` 增加 `valid` 标记区分区间条目与 legacy 连续配对条目。
 - **Vulkan 队列线程安全**：`DeviceState` 新增 `queueMutex`，`VulkanQueue::submit`/`waitIdle` 与 `VulkanSwapchain::present` 全部上锁（vkQueueSubmit/vkQueuePresentKHR 要求 external sync；对齐 D3D11/D3D12 后端的设备级锁策略）。
